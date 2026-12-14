@@ -29,13 +29,13 @@ def _act(kind: str, r: Mapping[str, Any], reason: str, **extra: Any) -> dict[str
     return a
 
 
-def _done(memory: Any, kind: str, r: Mapping[str, Any]) -> bool:
-    """Bản ghi hạ tầng `tried_actions_log` đã có thao tác `kind` chạy được trên đúng phần tử này."""
+def _tries(memory: Any, kind: str, r: Mapping[str, Any]) -> int:
+    """Số lần `tried_actions_log` (hạ tầng, sống 1 phiên) ghi thao tác `kind` chạy được trên đúng phần tử này."""
     log = memory.get("tried_actions_log") if isinstance(memory, Mapping) else None
-    return any(
-        isinstance(e, Mapping) and e.get("ok") and e.get("action_type") == kind
+    return sum(
+        1 for e in log or []
+        if isinstance(e, Mapping) and e.get("ok") and e.get("action_type") == kind
         and e.get("name") == r.get("name") and e.get("region") == r.get("region")
-        for e in log or []
     )
 
 
@@ -45,15 +45,17 @@ def _box_value(ax: str, name: str) -> str | None:
     return hits[0].strip().strip('"') if len(hits) == 1 else None
 
 
-def _open_station(refs: list) -> dict[str, Any] | None:
+def _open_station(refs: list, memory: Any) -> dict[str, Any] | None:
     st = [r for r in refs if r.get("role") == "button" and r.get("region") == _ROOM and _STATION.search(r.get("name") or "")]
     if len(st) != 1:
         return None
+    opened = _tries(memory, "click_ref", st[0])
     close = [r for r in refs if (r.get("name") or "").startswith(_CLOSE)]
     if not close:
-        return _act("click_ref", st[0], "mở trạm kiểm thẻ để thấy biểu mẫu đăng nhập")
-    if len(close) != 1 or close[0]["name"][len(_CLOSE):].strip() == st[0].get("name"):
-        return None  # trạm đã mở mà chưa thấy ô mật khẩu: không bấm lại (runner sẽ đóng nó)
+        # Mở lại tối đa 1 lần: trạm mở mà không hiện ô mật khẩu thì không đóng-mở vòng tới hết bước.
+        return None if opened >= 2 else _act("click_ref", st[0], "mở trạm kiểm thẻ để thấy biểu mẫu đăng nhập")
+    if len(close) != 1 or opened or close[0]["name"][len(_CLOSE):].strip() == st[0].get("name"):
+        return None  # cận cảnh đang mở có thể chính là trạm (tên khác tên đồ vật): không đóng nó
     return _act("click_ref", close[0], "cất cận cảnh đang che trước khi mở trạm kiểm thẻ")
 
 
@@ -64,9 +66,10 @@ def _decide(snap: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any] |
     refs = [r for r in snap.get("refs") or [] if isinstance(r, Mapping) and _visible(r)]
     if not member_id or not booking or any(r.get("in_dialog") or r.get("autocomplete") == "one-time-code" for r in refs):
         return None
+    memory = ctx.get("memory") or {}
     pw = [r for r in refs if r.get("role") == "textbox" and r.get("input_type") == "password"]
     if not pw:
-        return _open_station(refs)
+        return _open_station(refs, memory)
     if len(pw) != 1:
         return None
     pw = pw[0]
@@ -76,11 +79,10 @@ def _decide(snap: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any] |
     mb = [r for r in boxes if r not in bk and _MEMBER.search(r.get("name") or "")]
     if len(boxes) != 2 or len(bk) != 1 or len(mb) != 1:
         return None
-    memory = ctx.get("memory") or {}
     ax = str(snap.get("ax_tree") or "")
     for box, want, field, why in ((mb[0], member_id, "member_id", "mã thành viên"), (pw, _SECRET, "password", "mật khẩu"),
                                   (bk[0], booking, "booking", "mã phiếu hẹn")):
-        tried = _done(memory, "fill_ref", box)
+        tried = _tries(memory, "fill_ref", box)
         if box is pw:
             # Ô mật khẩu: chỉ xem nhật ký thao tác, không bao giờ đọc giá trị ô.
             if not tried:
@@ -93,7 +95,7 @@ def _decide(snap: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any] |
             # Đã điền 1 lần mà trang vẫn hiện khác: không điền lặp.
             return None if tried else _act("fill_ref", box, f"điền {why} theo uỷ quyền", value=want, field=field)
     sub = [r for r in refs if r.get("role") == "button" and r.get("region") == region and r.get("input_type") == "submit"]
-    if len(sub) != 1 or snap.get("alerts") or _done(memory, "click_ref", sub[0]):
+    if len(sub) != 1 or snap.get("alerts") or _tries(memory, "click_ref", sub[0]):
         return None  # gửi đúng 1 lần; đã gửi hoặc có cảnh báo thì để model đọc
     return _act("click_ref", sub[0], "đủ 3 ô: gửi biểu mẫu đăng nhập")
 

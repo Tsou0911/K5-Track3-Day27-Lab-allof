@@ -56,13 +56,13 @@ def _act(kind: str, r: Mapping[str, Any], reason: str, **extra: Any) -> dict[str
     return a
 
 
-def _done(memory: Any, kind: str, r: Mapping[str, Any]) -> bool:
-    """Bản ghi hạ tầng `tried_actions_log` đã có thao tác `kind` chạy được trên đúng phần tử này."""
+def _tries(memory: Any, kind: str, r: Mapping[str, Any]) -> int:
+    """Số lần `tried_actions_log` (hạ tầng, sống 1 phiên) ghi thao tác `kind` chạy được trên đúng phần tử này."""
     log = memory.get("tried_actions_log") if isinstance(memory, Mapping) else None
-    return any(
-        isinstance(e, Mapping) and e.get("ok") and e.get("action_type") == kind
+    return sum(
+        1 for e in log or []
+        if isinstance(e, Mapping) and e.get("ok") and e.get("action_type") == kind
         and e.get("name") == r.get("name") and e.get("region") == r.get("region")
-        for e in log or []
     )
 
 
@@ -165,7 +165,7 @@ def _station_step(snap: Mapping[str, Any], refs: list, combos: list, year: int, 
     if len(combos) != 2 or snap.get("alerts"):
         return None
     btn = _activation(refs, str(snap.get("text") or ""))
-    if btn is None or _done(memory, "click_ref", btn):
+    if btn is None or _tries(memory, "click_ref", btn):
         return None  # không phân biệt được khung, hoặc đã bấm 1 lần: để model đọc kết quả
     return _act("click_ref", btn, "2 ô đã đúng quy chế: xác nhận ở khung kích hoạt")
 
@@ -191,16 +191,21 @@ def _decide(snap: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any] |
             return None
         if combos:
             return None if year is None else _station_step(snap, refs, combos, year, texts, memory)
+        if close[0]["name"][len(_CLOSE):].strip() == station.get("name"):
+            return None  # trạm mở mà không có ô chọn: không đóng-mở vòng
         if all(r is close[0] or r.get("region") == _ROOM or r.get("role") == "img" for r in refs):
             return _act("click_ref", close[0], "cận cảnh chỉ để đọc, chữ đã vào ghi chú: cất lại")
         return None
     for prop, missing in ((dossier, year is None), (board, False)):
-        if prop.get("name") in notes or _done(memory, "click_ref", prop):
+        if prop.get("name") in notes or _tries(memory, "click_ref", prop):
             if missing:
                 return None  # đã đọc mà không thấy dữ kiện: không mở lại
             continue
         return _act("click_ref", prop, f"mở «{prop.get('name')}» để đọc")
-    return None if year is None else _act("click_ref", station, "đã đọc hồ sơ và quy chế: mở trạm điều khiển")
+    # Mở lại trạm tối đa 1 lần (model có thể đã đóng nó); trạm mở mà rỗng thì không vòng tới hết bước.
+    if year is None or _tries(memory, "click_ref", station) >= 2:
+        return None
+    return _act("click_ref", station, "đã đọc hồ sơ và quy chế: mở trạm điều khiển")
 
 
 def decide(snapshot: Any, ctx: Any) -> dict[str, Any] | None:
