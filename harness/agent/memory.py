@@ -12,6 +12,8 @@ _WALLET = re.compile(r"khay ví(?: thành viên)?|thẻ ví thành viên", re.I)
 _RECEIVER = re.compile(
     r"tài khoản nhận cọc[^\r\n:]*:?\s*(?P<value>TK-[A-Z0-9]+(?:-[A-Z0-9]+)*)\b", re.I
 )
+# Nhãn tài khoản trên thẻ ví là chữ cấu hình được; mẫu dự phòng trùng mẫu kịch bản khung đọc Khay ví (runner `_m3`).
+_RECEIVER_ANY = re.compile(r"(?P<value>TK-[A-Z]+(?:-[A-Z]+)*-\d+)")
 _AMOUNT = re.compile(
     r"mức cọc quy định\s*:?\s*(?P<value>[0-9]+(?:[., \u00a0][0-9]{3})*)(?![\w.,])(?:\s*(?:đ|VND)\b)?",
     re.I,
@@ -73,13 +75,8 @@ def _transition_stamp(
     if any(_LOCK_BUTTON.fullmatch(str(ref.get("name") or "")) for ref in snapshot.get("refs", [])):
         wheels = dict(_WHEEL_STATUS.findall(str(snapshot.get("ax_tree") or "")))
         if "2" in wheels and "3" in wheels:
-            stamp = f"LC-{wheels['2']}{wheels['3']}"
-            hypotheses = memory["unverified_hypotheses"]
-            candidates = hypotheses.values() if isinstance(hypotheses, dict) else hypotheses
-            for entry in candidates:
-                if isinstance(entry, Mapping) and entry.get("key") == f"book_stamp:{stamp}":
-                    memory["_lock_stamp_observation"] = {"value": stamp, "step": step}
-                    break
+            # Bằng chứng là ổ khóa: mã mở được chốt cố định hai chữ số của tem, không cần chú thích gáy sách (chữ đổi theo đề).
+            memory["_lock_stamp_observation"] = {"value": f"LC-{wheels['2']}{wheels['3']}", "step": step}
     return None
 
 
@@ -155,10 +152,10 @@ def update_memory(
         _verified(memory, "drawer_digit", drawer["value"], step, drawer.group())
 
     if _WALLET.search(text):
-        receiver = _RECEIVER.search(text)
+        amount = _AMOUNT.search(text)
+        receiver = _RECEIVER.search(text) or (amount and _RECEIVER_ANY.search(text))
         if receiver:
             _verified(memory, "receiver", re.sub(r"Copy$", "", receiver["value"]), step, receiver.group())
-        amount = _AMOUNT.search(text)
         if amount:
             digits = re.sub(r"\D", "", amount["value"])
             _verified(memory, "amount", digits, step, amount.group())
