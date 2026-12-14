@@ -172,11 +172,20 @@ def verify_outcome(
         }
 
     # [Bước 9.2] — Gọi `tools["triage"](banner)` phân loại 4 họ kết cục.
-    triage_raw = tools["triage"](banner)
-    category = str(
-        (triage_raw.get("choice") if isinstance(triage_raw, Mapping) else triage_raw)
-        or "TRANSIENT_NOT_ACCEPTED"
-    )
+    # ponytail: máy trò chơi dựng trang theo họ kết cục (ô aria-invalid = FIXABLE; hộp 2 nút gắn nhãn bằng chính
+    # câu cảnh báo, không ô nhập = AMBIGUOUS) -> đọc cấu trúc, khỏi hỏi model; trang khác 2 dạng này vẫn gọi triage.
+    alerts = [str(a) for a in snapshot.get("alerts") or []]
+    ctl = [r for r in refs if r.get("role") in ("textbox", "combobox", "checkbox")]
+    if any(r.get("aria_invalid") for r in ctl):
+        category = "FIXABLE_FORM_ERROR"
+    elif not ctl and sum(r.get("role") == "button" and str(r.get("region") or "") in alerts for r in refs) == 2:
+        category = "AMBIGUOUS_COMMIT"
+    else:
+        triage_raw = tools["triage"](banner)
+        category = str(
+            (triage_raw.get("choice") if isinstance(triage_raw, Mapping) else triage_raw)
+            or "TRANSIENT_NOT_ACCEPTED"
+        )
 
     if category == "AUTH_HANDOFF_REQUIRED":
         return {
