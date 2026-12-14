@@ -144,15 +144,16 @@ def _decide(snapshot: Any, route: Any, ctx: Any) -> dict[str, Any] | None:  # no
             return None
         return click(close, f"cất cận cảnh trước khi mở «{target.get('name')}»") if close else click(target, why)
 
-    # 1. Tờ dặn: runner chỉ chuyển yêu cầu cho Multimodal Decision khi regex của nó khớp chữ cận cảnh.
-    if not any(_REQUEST.search(t) for t in notes.values()):
-        if _NOTE.search(open_name):
-            return None  # tờ dặn đang mở mà không đọc ra yêu cầu
-        return go(prop(_NOTE), "đọc tờ dặn: yêu cầu ấn bản cho Multimodal Decision")
-
     shelf = [r for r in refs if r.get("role") == "img" and _SHELF_IMG.search(str(r.get("name") or ""))]
     m = re.match(r"SLOT_(\d+)", str(tools.get("vision_shelf_result") or ""))
     k = m.group(1) if m else ""
+
+    # 1. Tờ dặn (chỉ cần trước khi có kết quả ảnh): runner chỉ chuyển yêu cầu cho Multimodal Decision khi regex của
+    # nó khớp chữ cận cảnh. Đã đọc mà không khớp thì không mở lại (tránh mở/đóng mãi), để model xem.
+    if not k and not any(_REQUEST.search(t) for t in notes.values()):
+        if any(_NOTE.search(_fold(name)) for name in notes):
+            return None
+        return go(prop(_NOTE), "đọc tờ dặn: yêu cầu ấn bản cho Multimodal Decision")
 
     # 2. Kệ đã sáng, chưa có kết quả ảnh: 1 lần visual_triage_shelf (runner tự gọi ảnh, không bấm gì nên khỏi đóng cận cảnh).
     if not k:
@@ -187,7 +188,10 @@ def _decide(snapshot: Any, route: Any, ctx: Any) -> dict[str, Any] | None:  # no
     digits = [d for t in drawer_texts for d in re.findall(r"(?m):[ \t]*(\d)[ \t]*$", t)]
     digit = digits[0] if len(set(digits)) == 1 else ""
     if not digit:
-        if digits:
+        # Đã kéo ngăn (nút bên trong cận cảnh ngăn thẻ đã chạy) mà vẫn không đọc ra chữ số: không mở/kéo lại.
+        pulled = any(t.get("ok") and _DRAWER.search(_fold(t.get("region")))
+                     and not str(t.get("name") or "").startswith(_CLOSE) for t in tried)
+        if digits or pulled:
             return None
         if _DRAWER.search(open_name):
             pulls = [r for r in refs if r.get("role") == "button" and r is not close
