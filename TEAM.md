@@ -17,6 +17,8 @@ Mỗi người chọn một role còn trống và báo trong nhóm, ví dụ “
 
 ### A — Quan sát và bộ nhớ
 
+**Đã có người nhận.**
+
 - Phụ trách `harness/pipelines/script_pipeline.py`, `harness/agent/perception.py` và `harness/agent/memory.py`.
 - Hoàn thiện pipeline tiền sảnh và chuyển sang Agent khi giao diện thay đổi. Lọc phần tử ẩn khỏi snapshot và giữ dữ kiện đã xác thực khi biểu mẫu dựng lại.
 - Chạy `python -m pytest -q tests/public -k "Pipeline or Perception or Memory"`.
