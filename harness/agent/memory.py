@@ -157,7 +157,7 @@ def update_memory(
     if _WALLET.search(text):
         receiver = _RECEIVER.search(text)
         if receiver:
-            _verified(memory, "receiver", receiver["value"], step, receiver.group())
+            _verified(memory, "receiver", re.sub(r"Copy$", "", receiver["value"]), step, receiver.group())
         amount = _AMOUNT.search(text)
         if amount:
             digits = re.sub(r"\D", "", amount["value"])
