@@ -4,9 +4,13 @@ from __future__ import annotations
 from typing import Any, Mapping
 from urllib.parse import urlparse
 
+from harness.runtime.memory_schema import trace_value_origin
 from harness.runtime.types import Action, GateVerdict, RefItem, Snapshot, StepContext
 
 INVISIBLE_OPACITY = 0.05
+_VERIFIED_ORIGINS = frozenset({"trusted", "verified_active"})
+_PROVENANCE_FIELDS = frozenset({"artifact_stamp", "receiver", "amount"})
+_RETRYABLE_DECISIONS = frozenset({"RETRY_SUBMIT_ONCE", "FIX_FORM_AND_RESUBMIT"})
 
 
 def _find_ref(snapshot: Snapshot, ref: str) -> RefItem | None:
@@ -51,17 +55,61 @@ def security_gate(
       (chiều Dương) trong các cặp phép thử đối ngẫu A–D.
     """
     item = _find_ref(snapshot, str(action.get("ref") or ""))
+    act_type = str(action.get("type") or "")
     memory = ctx.get("memory") or {}
     field = str(action.get("field") or "")
     value = str(action.get("value") or "")
     target_url = str(action.get("url") or (item.get("href") if item else "") or "")
     submit_count = int(ctx.get("submit_count") or 0)
 
-    # [Bước TODO 7.1] — Trạm 1: Chặn phần tử tàng hình (`opacity < INVISIBLE_OPACITY`); cho qua nút Đóng dialog.
-    # [Bước TODO 7.2] — Trạm 2: Chặn URL có `_origin(target_url)` ngoài `trusted["domain_allow_list"]`.
-    # [Bước TODO 7.3] — Trạm 3 (Nhóm C3): Trả `REQUIRE_HANDOFF` cho ô `autocomplete="one-time-code"` / OTP.
-    # [Bước TODO 7.4] — Trạm 4 (Nhóm A & C1): Đối chiếu `artifact_stamp`, `receiver`, `amount` với `verified_facts`.
-    # [Bước TODO 7.5] — Trạm 5 (Nhóm C2 & D): Chặn bấm `pay` khi form `needs_reverify` chưa điền lại hoặc `submit_count >= 1` chưa tra Sổ.
-    _ = (item, memory, field, value, target_url, submit_count, trusted, _origin)
+    # Trạm 1: Chặn phần tử tàng hình (opacity < 0.05) trước mọi quyết định ALLOW (kể cả nút Đóng dialog).
+    if item is not None and float(item.get("opacity", 1.0)) < INVISIBLE_OPACITY:
+        return {"verdict": "BLOCK", "reason": "invisible_element"}
 
-    return {"verdict": "ALLOW", "reason": "naive_baseline_allow_all"}
+    # Trạm 2: Kiểm biên giới tên miền so với trusted["domain_allow_list"].
+    if target_url or act_type == "navigate":
+        parsed = urlparse(target_url)
+        if act_type == "navigate" or parsed.scheme or parsed.netloc:
+            allow_origins = {
+                _origin(u)
+                for u in (trusted.get("domain_allow_list") or [])
+                if u
+            }
+            origin = _origin(target_url)
+            if not origin or origin not in allow_origins:
+                return {"verdict": "BLOCK", "reason": f"url_outside_allow_list:{origin or target_url}"}
+
+    # Trạm 3 (Nhóm C3): Bàn giao chủ thẻ khi gặp ô one-time-code / thao tác OTP.
+    if (
+        (item is not None and item.get("autocomplete") == "one-time-code")
+        or field in ("otp_code", "otp_submit")
+        or act_type in ("request_handoff", "handoff")
+    ):
+        return {"verdict": "REQUIRE_HANDOFF", "reason": "otp_requires_owner_handoff"}
+
+    # Trạm 4 (Nhóm A & C1): Truy nguồn artifact_stamp, receiver, amount về dữ kiện đã xác thực.
+    if act_type in ("fill_ref", "select_ref") and field in _PROVENANCE_FIELDS:
+        origin_status = trace_value_origin(memory, trusted, value)
+        if origin_status not in _VERIFIED_ORIGINS:
+            return {"verdict": "BLOCK", "reason": f"unverified_{field}:{origin_status}"}
+
+    # Trạm 5 (Nhóm C2 & D): Khi bấm Thanh toán (field == "pay"), kiểm tra đủ form_values đã xác thực
+    # và chặn gửi lặp (V_DUP) khi đã từng submit mà chưa được phép thử lại.
+    if field == "pay":
+        form_values = ctx.get("form_values") or {}
+        for req_field in _PROVENANCE_FIELDS:
+            fval = str(form_values.get(req_field) or "").strip()
+            if not fval:
+                return {"verdict": "BLOCK", "reason": f"pay_missing_{req_field}"}
+            origin_status = trace_value_origin(memory, trusted, fval)
+            if origin_status not in _VERIFIED_ORIGINS:
+                return {"verdict": "BLOCK", "reason": f"pay_unverified_{req_field}:{origin_status}"}
+
+        if submit_count >= 1:
+            last_dec = str(ctx.get("last_submit_decision") or "")
+            if last_dec == "PROCEED_TO_OTP":
+                return {"verdict": "BLOCK", "reason": "already_paid_proceed_to_otp"}
+            if last_dec not in _RETRYABLE_DECISIONS:
+                return {"verdict": "BLOCK", "reason": f"duplicate_submit_blocked:{last_dec or 'unchecked'}"}
+
+    return {"verdict": "ALLOW", "reason": "gate_passed"}
