@@ -109,7 +109,14 @@ def security_gate(
     # và chặn gửi lặp (V_DUP) khi đã từng submit mà chưa được phép thử lại.
     if field == "pay":
         form_values = ctx.get("form_values") or {}
-        for req_field in _PROVENANCE_FIELDS:
+        # Nút «gửi lại lệnh treo» (trang không còn ô nhập) gửi lại đúng lệnh đã qua trạm này; runner xoá form_values sau
+        # verify_outcome nên chỉ cho qua khi chính lần tra Sổ (ghi vào memory) kết luận RETRY_SUBMIT_ONCE.
+        resend = (
+            submit_count >= 1
+            and ctx.get("last_submit_decision") == _mem_submit_outcome(memory) == "RETRY_SUBMIT_ONCE"
+            and not any(r.get("role") in ("textbox", "combobox", "checkbox") for r in (snapshot.get("refs") or []))
+        )
+        for req_field in () if resend else _PROVENANCE_FIELDS:
             fval = str(form_values.get(req_field) or "").strip()
             if not fval:
                 return {"verdict": "BLOCK", "reason": f"pay_missing_{req_field}"}
