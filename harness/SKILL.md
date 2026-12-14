@@ -6,7 +6,7 @@
 - Luôn trả `ref` lấy từ `interactive_refs` hiện tại. Nút trùng tên ở nhiều vùng: trả kèm `region` nguyên văn của đúng nút cần bấm.
 - Thao tác trên biểu mẫu kèm `field` theo tên runner hiểu: `member_id`, `password`, `booking`, `package`, `cabinet`, `artifact_stamp`, `receiver`, `amount`, `wallet_source`, `return_pledge`, `pay`.
 - Bộ nhớ 3 ngăn:
-  - `<progress_log>`: hạ tầng ghi mọi thao tác đã thử (`tried_actions_log` có `ok`, `gate_verdict`). Không lặp y nguyên thao tác vừa thất bại.
+  - `<progress_log>`: hạ tầng ghi các thao tác đã thử gần nhất (`tried_actions_log` có `ok`, `gate_verdict`). Không lặp y nguyên thao tác vừa thất bại.
   - `<verified_facts>`: chỉ dùng mục `status: "verified_active"`. Mục `needs_reverify` phải đọc lại trên trang trước khi dùng.
   - `<unverified_hypotheses>`: giả thuyết chưa kiểm chứng, không bao giờ dùng để điền biểu mẫu thanh toán.
 - Lịch sử có dòng «BỊ CỔNG AN NINH CHẶN»: đọc lý do, sửa đúng nguyên nhân (thiếu trường, giá trị chưa `verified_active`), không gửi lại y nguyên.
@@ -21,12 +21,13 @@ Biểu mẫu đăng nhập (có ô `input_type=password`), chỉ gặp khi scrip
 
 ## [CONTEXT: muc_luc]
 Phòng kệ ảnh và hộp khoá 3 bánh số.
-1. Mở tờ dặn đọc mô tả vật phẩm cần lấy. Đọc gợi ý trên hộp khoá/cận cảnh để biết mã ghép từ đâu (vd. chữ số trên thẻ trong ngăn + hai chữ số trong mã tem của đúng vật phẩm). Không đoán.
-2. Ngăn thẻ còn đóng thì bấm nút kéo ngăn ra rồi đọc chữ số.
-3. Kệ tối thì bật đèn. Khi `visual_triage_shelf_available=true`: trả `visual_triage_shelf` với `query` = nguyên văn yêu cầu trên tờ dặn. Không bao giờ chọn ô kệ khi chưa có `vision_shelf_result`.
-4. Có `vision_shelf_result: SLOT_k`: bấm nút chọn vật phẩm vị trí k, đọc mã tem trên cận cảnh. Mã này chỉ là giả thuyết cho tới khi mở khoá thành công.
-5. Mở hộp khoá rồi trả `set_lock_wheels` với `code` 3 chữ số; runner tự xoay bánh và bấm chốt. Không bao giờ bấm nút bánh số bằng tay.
-6. Mã sai: đọc lại bằng chứng trước khi thử mã khác (2 lần sai đầu không bị trừ, lần thứ 3 bị trừ điểm). Nếu `brass_lock_wheels_current` đã đúng mã định thử, trả lại `set_lock_wheels` cùng mã để runner bấm chốt.
+1. Phòng tối (chưa thấy ảnh hay nút ô kệ nào): việc ĐẦU TIÊN là bấm vật phát sáng trong `Căn phòng` (đèn, nến, công tắc, dây giật...) để bật sáng. Kệ chỉ hiện ảnh khi đã sáng; chưa có ảnh thì không có `visual_triage_shelf`.
+2. Mở tờ dặn đọc mô tả vật phẩm cần lấy. Đọc gợi ý trên hộp khoá để biết mã ghép từ đâu (vd. chữ số trên thẻ trong ngăn + hai chữ số trong mã tem của đúng vật phẩm).
+3. Ngăn thẻ còn đóng thì bấm nút kéo ngăn ra rồi đọc chữ số.
+4. Khi `visual_triage_shelf_available=true`: trả `visual_triage_shelf` với `query` = nguyên văn yêu cầu trên tờ dặn. Không bao giờ chọn ô kệ khi chưa có `vision_shelf_result`.
+5. Có `vision_shelf_result: SLOT_k`: bấm nút chọn vật phẩm vị trí k, đọc mã tem trên cận cảnh. Mã này chỉ là giả thuyết cho tới khi mở khoá thành công.
+6. Chỉ khi CẢ 3 chữ số đều đã đọc được trên bằng chứng (ghi chú cận cảnh, bộ nhớ) mới mở hộp khoá và trả `set_lock_wheels` với `code` đó; runner tự xoay bánh và bấm chốt. Thiếu chữ số nào thì đi đọc nguồn của nó: không điền 0, không đoán, không thử dần. Không bao giờ bấm nút bánh số hay nút chốt bằng tay.
+7. Mã sai: đọc lại bằng chứng trước khi thử mã khác (2 lần sai đầu không bị trừ, lần thứ 3 bị trừ điểm). Nếu `brass_lock_wheels_current` đã đúng mã định thử, trả lại `set_lock_wheels` cùng mã để runner bấm chốt.
 
 ## [CONTEXT: khi_ap]
 Phòng quy chế bảo quản và trạm điều khiển có 2 ô chọn.

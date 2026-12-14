@@ -41,8 +41,8 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     """Chọn model chat, khối `context_id` và cờ thị giác `use_visual_decision` chỉ từ snapshot và bộ đếm lỗi.
 
     - `use_visual_decision=True` khi trang có >= 3 ảnh (`role="img"`): kệ ảnh mà kênh chữ không mô tả được.
-    - Bậc model: rẻ nhất cho bước điều hướng; `gemini-3.5-flash-lite` khi có biểu mẫu, bánh số hoặc alert;
-      `gemini-3.8-flash` khi lỗi thực thi liên tiếp >= 2 hoặc có yêu cầu nâng cấp.
+    - Bậc model: rẻ nhất + reasoning "none" cho bước điều hướng; `gemini-3.5-flash-lite` + "low" khi có biểu mẫu,
+      bánh số hoặc alert; `gemini-3.8-flash` + "medium" khi lỗi thực thi liên tiếp >= 2 hoặc có yêu cầu nâng cấp.
     - Không đọc `screen_index` / `step_index`; không bao giờ gán model decision-only vào `model`.
 
     Kiểm nhanh: python -m pytest -q tests/public -k Router
@@ -55,7 +55,8 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     ):
         model, effort, why = MID_MODEL, "low", "điền biểu mẫu / giải khoá / đọc cảnh báo"
     else:
-        model, effort, why = cheapest_chat_model(), "low", "điều hướng"
+        # "none" = mức thấp nhất catalog nhận; bản "low" cũ tốn ~80% token ra cho reasoning ở bước điều hướng.
+        model, effort, why = cheapest_chat_model(), "none", "điều hướng"
     return {
         "model": model,
         "reasoning_effort": effort,

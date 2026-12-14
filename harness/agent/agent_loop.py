@@ -30,20 +30,12 @@ def _between(text: str, start: str, end: str) -> str:
 
 
 def _block(prompt: str, tag: str) -> dict[str, Any]:
-    """JSON trong `<tag>...</tag>` (route_and_tools, progress_log) — các khối trước phần chữ trang nên không giả mạo được."""
+    """JSON trong `<tag>...</tag>` (route_and_tools) — khối đứng trước phần chữ trang nên không giả mạo được."""
     try:
         val = json.loads(_between(prompt, f"<{tag}>\n", f"\n</{tag}>") or "{}")
     except ValueError:
         return {}
     return val if isinstance(val, dict) else {}
-
-
-def _attempted(prompt: str, name: str) -> bool:
-    """Đã thử bấm `name` chưa: lịch sử phòng (bị cắt 6–12 dòng) hoặc `tried_actions_log` đầy đủ của hạ tầng."""
-    log = _block(prompt, "progress_log").get("tried_actions_log") or []
-    return f"«{name}»" in _between(prompt, *_HISTORY) or any(
-        isinstance(e, dict) and e.get("name") == name for e in log
-    )
 
 
 def _fast_path(refs: list, prompt: str) -> dict[str, Any] | None:
@@ -82,7 +74,11 @@ def _fast_path(refs: list, prompt: str) -> dict[str, Any] | None:
             r for r in refs
             if r.get("role") == "button" and re.search(rf"vị trí {slot.group(1)}$", r.get("name") or "")
         ]
-        if len(btns) == 1 and not _attempted(prompt, btns[0]["name"]):
+        # Đã chọn rồi: nút nằm trong lịch sử phòng, hoặc ghi chú cận cảnh ấn bản có " · vị trí k" (chuỗi cố định
+        # của render_stage). ponytail: cận cảnh ấn bản chỉ lưu cuốn xem sau cùng; model xem cuốn khác rồi lịch sử
+        # trôi quá 6 dòng thì bấm lại vị trí k một lần nữa (chỉ tốn 1 bước, không sai).
+        seen = re.search(rf"· vị trí {slot.group(1)}(?!\d)", _between(prompt, *_NOTES))
+        if len(btns) == 1 and not seen and f"«{btns[0]['name']}»" not in _between(prompt, *_HISTORY):
             b = btns[0]
             return {
                 "type": "click_ref", "ref": b["ref"], "name": b["name"], "role": "button",
