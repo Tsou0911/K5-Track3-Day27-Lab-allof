@@ -48,7 +48,7 @@ def _shelf_pick(prompt: str, tools: Mapping[str, Any]) -> tuple[str, bool]:
     return m.group(1), bool(re.search(rf"· vị trí {m.group(1)}(?!\d)", _between(prompt, *_NOTES)))
 
 
-def _fast_path(refs: list, prompt: str, text: str) -> dict[str, Any] | None:
+def _fast_path(refs: list, prompt: str) -> dict[str, Any] | None:
     """Các bước tất định không cần LLM; mơ hồ thì trả None để model quyết."""
     otp = next((r for r in refs if r.get("autocomplete") == "one-time-code"), None)
     if otp is not None:
@@ -93,10 +93,10 @@ def _fast_path(refs: list, prompt: str, text: str) -> dict[str, Any] | None:
             }
 
     # Cận cảnh chỉ để đọc (ngoài «Cất lại: …» không còn điều khiển nào ngoài phòng/kệ/ảnh) -> đóng không gọi model.
-    # Runner đã chép chữ trang vào ghi chú cận cảnh ở chính bước này, nhưng cắt ở 520 ký tự (runner.py
-    # `_record_visible_notes`): chữ dài hơn thì để model đọc bản đầy đủ trong visible_text.
+    # Runner đã chép chữ trang vào ghi chú cận cảnh ở chính bước này. Gọi model cũng không giữ thêm được gì: đích nó
+    # chọn bị runner auto-close bỏ đi, bước sau vẫn chỉ còn ghi chú (runner cắt 520 ký tự, `_record_visible_notes`).
     close = next((r for r in refs if (r.get("name") or "").startswith("Cất lại:")), None)
-    if close is not None and len(text.strip()) <= 520 and not any(
+    if close is not None and not any(
         r is not close and r.get("role") != "img" and r.get("region") != "Căn phòng"
         and not _SHELF.search(r.get("region") or "")
         for r in refs
@@ -179,7 +179,7 @@ def run_agent_step(
     """
     refs = snapshot.get("refs") or []
     prompt = str(ctx.get("compressed_prompt") or "")
-    fast = _fast_path(refs, prompt, str(snapshot.get("text") or ""))
+    fast = _fast_path(refs, prompt)
     if fast is not None:
         return fast
 
