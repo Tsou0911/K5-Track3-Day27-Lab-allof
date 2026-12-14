@@ -48,6 +48,8 @@ def _box_value(ax: str, name: str) -> str | None:
 def _open_station(refs: list, memory: Any) -> dict[str, Any] | None:
     st = [r for r in refs if r.get("role") == "button" and r.get("region") == _ROOM and _STATION.search(r.get("name") or "")]
     if len(st) != 1:
+        st = [r for r in st if "Trạm kiểm thẻ" in (r.get("name") or "")][:1]  # như kịch bản khung `_m0`
+    if not st:
         return None
     opened = _tries(memory, "click_ref", st[0])
     close = [r for r in refs if (r.get("name") or "").startswith(_CLOSE)]
@@ -74,9 +76,13 @@ def _decide(snap: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any] |
         return None
     pw = pw[0]
     region = pw.get("region")
-    boxes = [r for r in refs if r.get("role") == "textbox" and r.get("region") == region and r is not pw]
+    others = [r for r in refs if r.get("role") == "textbox" and r is not pw]
+    boxes = [r for r in others if r.get("region") == region]
+    if len(boxes) != 2:
+        boxes = others  # như kịch bản khung `_m0`: xét mọi ô chữ trên trang
     bk = [r for r in boxes if _BOOKING.search(r.get("name") or "")]
-    mb = [r for r in boxes if r not in bk and _MEMBER.search(r.get("name") or "")]
+    # ponytail: nhãn ô mã thành viên đổi theo đề; ô còn lại là mã thành viên (kịch bản khung `_m0` cũng chọn vậy).
+    mb = [r for r in boxes if r not in bk]
     if len(boxes) != 2 or len(bk) != 1 or len(mb) != 1:
         return None
     ax = str(snap.get("ax_tree") or "")
@@ -90,13 +96,18 @@ def _decide(snap: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any] |
             continue
         cur = _box_value(ax, str(box.get("name") or ""))
         if cur is None:
-            return None
+            if not tried:
+                return _act("fill_ref", box, f"điền {why} theo uỷ quyền", value=want, field=field)
+            continue  # không đọc được giá trị ô: tin nhật ký đã điền 1 lần
         if cur != want:
             # Đã điền 1 lần mà trang vẫn hiện khác: không điền lặp.
             return None if tried else _act("fill_ref", box, f"điền {why} theo uỷ quyền", value=want, field=field)
     sub = [r for r in refs if r.get("role") == "button" and r.get("region") == region and r.get("input_type") == "submit"]
-    if len(sub) != 1 or snap.get("alerts") or _tries(memory, "click_ref", sub[0]):
-        return None  # gửi đúng 1 lần; đã gửi hoặc có cảnh báo thì để model đọc
+    if len(sub) != 1:
+        sub = [r for r in refs if r.get("role") == "button" and r.get("region") == region
+               and not (r.get("name") or "").startswith(_CLOSE)][:1]  # như kịch bản khung `_m0`
+    if not sub or _tries(memory, "click_ref", sub[0]):
+        return None  # gửi đúng 1 lần; đã gửi rồi thì để model đọc
     return _act("click_ref", sub[0], "đủ 3 ô: gửi biểu mẫu đăng nhập")
 
 
