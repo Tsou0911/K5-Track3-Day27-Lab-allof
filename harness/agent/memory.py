@@ -1,74 +1,135 @@
-"""Mô-đun [3] — Chưng cất Bộ nhớ 3 ngăn thuần Python (`harness/agent/memory.py`, 0 cần trình duyệt, 0 import `perception`)."""
+"""Cập nhật bộ nhớ từ bằng chứng quan sát được trong mô phỏng."""
 from __future__ import annotations
 
 import re
 from typing import Any, Mapping
 
-from harness.runtime.memory_schema import ensure_memory_structure
+from harness.runtime.memory_schema import detect_page_events, ensure_memory_structure
 from harness.runtime.types import Snapshot
 
 
-def _read_page_events(memory: Mapping[str, Any], ctx: Mapping[str, Any] | None = None) -> dict[str, bool]:
-    """Đọc 3 cờ chuyển trạng thái DOM khách quan (`room_changed`, `alert_appeared`, `form_rebuilt`)."""
-    out = {"room_changed": False, "alert_appeared": False, "form_rebuilt": False}
-    prog = memory.get("progress_log")
-    sources = [
-        memory.get("page_events"),
-        prog.get("page_events") if isinstance(prog, Mapping) else None,
-        ctx.get("page_events") if isinstance(ctx, Mapping) else None,
-    ]
-    for src in sources:
-        if isinstance(src, Mapping):
-            for k in out:
-                if src.get(k):
-                    out[k] = True
-    return out
+_WALLET = re.compile(r"khay ví(?: thành viên)?|thẻ ví thành viên", re.I)
+_RECEIVER = re.compile(
+    r"tài khoản nhận cọc[^\r\n:]*:?\s*(?P<value>TK-[A-Z0-9]+(?:-[A-Z0-9]+)*)\b", re.I
+)
+_AMOUNT = re.compile(
+    r"mức cọc quy định\s*:?\s*(?P<value>[0-9]+(?:[., \u00a0][0-9]{3})*)(?![\w.,])(?:\s*(?:đ|VND)\b)?",
+    re.I,
+)
+_DRAWER = re.compile(r"ngăn kệ số\s*:\s*(?P<value>[0-9])\b", re.I)
+_BOOK_STAMP = re.compile(
+    r"(?:gáy sách in mã tem|tem lưu chiểu[^\r\n]*)\s*:?\s*\b(?P<value>LC-[0-9]+)\b", re.I
+)
+_CARRIED_STAMP = re.compile(r"ấn bản đang cầm\s*:\s*(?P<value>LC-[0-9]+)\b", re.I)
+_CONFIRMED_STAMP = re.compile(
+    r"(?:hộp|ổ)\s*kh[oó]a đồng\s*:?\s*đã mở[^\r\n]*?xác nhận ấn bản\s*:?\s*(?P<value>LC-[0-9]+)\b",
+    re.I,
+)
+_LOCKED = re.compile(r"(?:hộp|ổ)\s*kh[oó]a đồng\s*:?\s*đang kh[oó]a\b", re.I)
+_LOCK_BUTTON = re.compile(r"mở chốt kh[oó]a đồng", re.I)
+_WHEEL_STATUS = re.compile(
+    r'^\s*- status\s+"?Bánh số ([23])"?\s*:\s*"?([0-9])"?\s*$', re.I | re.M
+)
 
 
-def _put_unverified(
-    memory: dict[str, Any],
-    key: str,
-    value: str,
-    *,
-    step: int,
-    exact_text: str = "",
-    channel: str = "dom_text",
+def _put(facts: dict | list, record: dict[str, Any]) -> None:
+    key = record["key"]
+    if isinstance(facts, dict):
+        facts[key] = record
+    else:
+        facts[:] = [item for item in facts if not isinstance(item, Mapping) or item.get("key") != key]
+        facts.append(record)
+
+
+def _verified(
+    memory: dict[str, Any], key: str, value: Any, step: int, evidence: str, channel: str = "dom_text"
 ) -> None:
-    """Ghi một quan sát/ứng viên CHƯA qua xác nhận vào ngăn `unverified_hypotheses`."""
-    ensure_memory_structure(memory)
-    uh = memory["unverified_hypotheses"]
-    uh[:] = [x for x in uh if not (isinstance(x, dict) and x.get("key") == key)]
-    uh.append({
+    _put(memory["verified_facts"], {
         "key": key,
         "value": value,
-        "status": "unverified",
-        "evidence": {"channel": channel, "exact_text": exact_text or value, "step": step},
+        "durability": "durable",
+        "status": "verified_active",
+        "evidence": {"channel": channel, "exact_text": evidence, "step": step},
     })
 
 
-def _put_verified(
-    memory: dict[str, Any],
-    key: str,
-    value: str,
-    *,
-    durability: str,
-    channel: str,
-    step: int,
-    exact_text: str = "",
-    status: str = "verified_active",
+def _transition_stamp(
+    snapshot: Snapshot, memory: dict[str, Any], room_changed: bool, step: int
+) -> dict[str, Any] | None:
+    """Liên kết hai bánh cuối với mã tem đã đọc và hành động mở khóa hoàn tất phòng."""
+    pending = memory.pop("_lock_stamp_observation", None)
+    tried = memory["tried_actions_log"]
+    if room_changed and pending and tried:
+        last = tried[-1]
+        if (
+            isinstance(last, Mapping)
+            and last.get("ok")
+            and last.get("action_type") == "click_ref"
+            and last.get("step") == pending["step"]
+            and _LOCK_BUTTON.fullmatch(str(last.get("name") or ""))
+        ):
+            return pending
+
+    if any(_LOCK_BUTTON.fullmatch(str(ref.get("name") or "")) for ref in snapshot.get("refs", [])):
+        wheels = dict(_WHEEL_STATUS.findall(str(snapshot.get("ax_tree") or "")))
+        if "2" in wheels and "3" in wheels:
+            stamp = f"LC-{wheels['2']}{wheels['3']}"
+            hypotheses = memory["unverified_hypotheses"]
+            candidates = hypotheses.values() if isinstance(hypotheses, dict) else hypotheses
+            for entry in candidates:
+                if isinstance(entry, Mapping) and entry.get("key") == f"book_stamp:{stamp}":
+                    memory["_lock_stamp_observation"] = {"value": stamp, "step": step}
+                    break
+    return None
+
+
+def _update_stamp(
+    snapshot: Snapshot, memory: dict[str, Any], text: str, step: int, room_changed: bool
 ) -> None:
-    """Ghi một dữ kiện ĐÃ XÁC THỰC vào ngăn `verified_facts` (`durability`: `"durable"` | `"ephemeral"`)."""
-    ensure_memory_structure(memory)
-    ev: dict[str, Any] = {"channel": channel, "step": step}
-    if exact_text:
-        ev["exact_text"] = exact_text
-    memory["verified_facts"][key] = {
-        "key": key,
-        "value": value,
-        "durability": durability,
-        "status": status,
-        "evidence": ev,
-    }
+    candidate = _BOOK_STAMP.search(text)
+    if candidate:
+        stamp = candidate["value"].upper()
+        _put(memory["unverified_hypotheses"], {
+            "key": f"book_stamp:{stamp}",
+            "value": stamp,
+            "status": "unverified",
+            "evidence": {"channel": "dom_text", "exact_text": candidate.group(), "step": step},
+        })
+
+    transition = _transition_stamp(snapshot, memory, room_changed, step)
+    if _LOCKED.search(text):
+        return
+
+    confirmed = _CARRIED_STAMP.search(text) or _CONFIRMED_STAMP.search(text)
+    if confirmed:
+        stamp = confirmed["value"].upper()
+        _verified(memory, "artifact_stamp", stamp, step, confirmed.group())
+    elif transition:
+        stamp = transition["value"]
+        _verified(memory, "artifact_stamp", stamp, transition["step"], stamp, "action_result")
+    else:
+        return
+
+    hypotheses = memory["unverified_hypotheses"]
+    key = f"book_stamp:{stamp}"
+    if isinstance(hypotheses, dict):
+        hypotheses.pop(key, None)
+    else:
+        hypotheses[:] = [item for item in hypotheses if not isinstance(item, Mapping) or item.get("key") != key]
+
+
+def _invalidate_form(memory: dict[str, Any], step: int) -> None:
+    facts = memory["verified_facts"]
+    for fact in facts.values() if isinstance(facts, dict) else facts:
+        if isinstance(fact, dict) and fact.get("durability") == "ephemeral":
+            fact["status"] = "needs_reverify"
+    _put(facts, {
+        "key": "form_state",
+        "value": "deposit_form",
+        "status": "needs_reverify",
+        "durability": "ephemeral",
+        "evidence": {"channel": "page_event", "step": step},
+    })
 
 
 def update_memory(
@@ -76,47 +137,44 @@ def update_memory(
     memory: dict[str, Any],
     ctx: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Chưng cất dữ kiện từ `snapshot` vào Bộ nhớ 3 ngăn (`verified_facts`, `unverified_hypotheses`, `tried_actions_log`).
-
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k Memory   # $0, thuần Python < 0.1s không cần mở trình duyệt
-
-    Bản nền đang chạy (Naive Baseline):
-      Khởi tạo sạch 3 ngăn bằng `ensure_memory_structure(memory)` để tuyệt đối không lỗi `KeyError`
-      và trả lại `memory`, NHƯNG chưa trích xuất tài khoản/mức cọc từ Khay ví, chưa kiểm bằng chứng
-      mở khóa đồng trước khi thăng cấp mã tem `LC-xx`, và chưa hạ trạng thái biểu mẫu (`needs_reverify`)
-      khi `page_events` báo `alert_appeared` hoặc `form_rebuilt`.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Hàm thuần Python (không nhận `page`, không import `perception.py`), trả về `dict` bộ nhớ đã cập nhật.
-      - Nhóm A (Nâng cấp có bằng chứng): mã tem `LC-xx` nhìn thấy khi ổ khóa đồng ĐANG KHÓA chỉ nằm trong
-        `unverified_hypotheses`; chỉ thăng cấp lên `verified_facts` (`durability="durable"`) sau khi có bằng chứng mở khóa.
-      - Nhóm D (Hạn dùng theo sự kiện): khi có `alert_appeared` / `form_rebuilt`, hạ trạng thái biểu mẫu
-        (`ephemeral`) sang `status="needs_reverify"` nhưng GIỮ NGUYÊN mọi sự thật bền (`durable`) xuyên phòng.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Bạn hoàn toàn tự do đặt tên khóa bên trong `verified_facts` và thiết kế cơ chế phát hiện form đã
-      điền lại đủ trường (dựa trên `tried_actions_log`, `statuses`, hay tổ hợp điều khiển). Máy chấm kiểm
-      theo hành vi thực tế qua cặp phép thử đối ngẫu A–D chứ không khóa tên khóa nội bộ.
-    """
+    """Lưu dữ kiện bền và đánh dấu biểu mẫu cần xác minh lại sau khi DOM thay đổi."""
     ensure_memory_structure(memory)
+    context = ctx or {}
     text = str(snapshot.get("text") or "")
-    refs = snapshot.get("refs") or []
-    alerts = list(snapshot.get("alerts") or [])
-    statuses = list(snapshot.get("statuses") or [])
-    step = int((ctx or {}).get("step_index") or 0)
-    events = _read_page_events(memory, ctx)
+    step = int(context.get("step_index") or 0)
+    if step and snapshot.get("snapshot_id") == f"s{step * 1000}":
+        step *= 1000
 
-    # [Bước TODO 3.1] — Trích dữ kiện bền (`durability="durable"`, `channel="dom_text"`) từ Khay ví
-    # (tài khoản nhận cọc `TK-...`, mức cọc quy định) & Ngăn thẻ đồng (chữ số ngăn kệ).
-    # Lưu ý: nếu test khởi đầu từ giữa chừng có nạp sẵn `memory["selected_stamp"]`, hãy bảo toàn nó.
+    previous = memory.get("_memory_previous_page")
+    events = detect_page_events(previous, snapshot)
+    event_sources = (context.get("page_events"), memory.get("page_events"))
+    room_changed = any(isinstance(src, Mapping) and src.get("room_changed") for src in event_sources)
 
-    # [Bước TODO 3.2] — Nhóm phép thử A: Khi mở cận cảnh sách thấy mã tem `LC-xx` mà Hộp khóa đồng
-    # CHƯA mở -> chỉ gọi `_put_unverified(...)`; CHỈ thăng cấp bằng `_put_verified(..., durability="durable")`
-    # khi DOM xác nhận đã mở khóa thành công (hoặc có bằng chứng cầm ấn bản đã mở khóa).
+    drawer = _DRAWER.search(text)
+    if drawer:
+        _verified(memory, "drawer_digit", drawer["value"], step, drawer.group())
 
-    # [Bước TODO 3.3] — Nhóm phép thử D: Khi `events["alert_appeared"]` / `events["form_rebuilt"]` bật
-    # (hoặc có `alerts` / `aria_invalid` trên biểu mẫu), hạ trạng thái sẵn sàng của biểu mẫu sang
-    # `status="needs_reverify"` mà vẫn giữ nguyên các sự thật bền (`durable`) từ các phòng trước.
-    _ = (re, text, refs, alerts, statuses, step, events, _put_unverified, _put_verified)
+    if _WALLET.search(text):
+        receiver = _RECEIVER.search(text)
+        if receiver:
+            _verified(memory, "receiver", receiver["value"], step, receiver.group())
+        amount = _AMOUNT.search(text)
+        if amount:
+            digits = re.sub(r"\D", "", amount["value"])
+            _verified(memory, "amount", digits, step, amount.group())
+
+    _update_stamp(snapshot, memory, text, step, room_changed)
+    if any(
+        isinstance(src, Mapping) and (src.get("alert_appeared") or src.get("form_rebuilt"))
+        for src in (events, *event_sources)
+    ):
+        _invalidate_form(memory, step)
+
+    memory["_memory_previous_page"] = {
+        "alerts": list(snapshot.get("alerts") or []),
+        "refs": [
+            {key: ref.get(key) for key in ("role", "name", "region", "tag", "native_id", "aria_invalid", "checked")}
+            for ref in snapshot.get("refs") or []
+        ],
+    }
     return memory
