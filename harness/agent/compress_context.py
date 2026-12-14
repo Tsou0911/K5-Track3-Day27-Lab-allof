@@ -1,9 +1,17 @@
 """Mô-đun [5] — Nén & tổ chức ngữ cảnh gửi cho LLM ở mỗi bước (`harness/agent/compress_context.py`)."""
 from __future__ import annotations
 
+import json
 from typing import Any, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
+
+# Mốc nguyên văn trong `LiveLLMPlanner._build_user_prompt` (harness/runtime/runner.py).
+_HISTORY = "Lịch sử hành động gần nhất trong phòng:\n"
+_HISTORY_END = "\n</room_context>"
+_REFS = "\ninteractive_refs:\n"
+_REFS_END = "\n</current_snapshot>"
+KEEP_HISTORY_LINES = 6
 
 
 def compress_context(
@@ -12,27 +20,29 @@ def compress_context(
     ctx: StepContext,
     default_prompt: str,
 ) -> str:
-    """Tinh gọn `default_prompt` trước khi `harness/runtime/runner.py` gắn vào `ctx["compressed_prompt"]` cho `run_agent_step`.
+    """Nén không mất dữ kiện: minify JSON `interactive_refs` và chỉ giữ 6 dòng lịch sử cuối trong phòng.
 
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k CompressContext   # $0, kiểm kiểu trả về & giới hạn 60.000 ký tự
+    Giữ nguyên `<delegation>`, 3 khối bộ nhớ, `<route_and_tools>`, ghi chú cận cảnh, `alerts`, `visible_text`.
+    Không nhận ra cấu trúc prompt -> trả nguyên `default_prompt`.
 
-    Bản nền đang chạy (Naive Baseline):
-      Trả nguyên vẹn `default_prompt` do `harness/runtime/runner.py` dựng sẵn. Chạy đúng 100% ngay phút đầu
-      nhưng mang đầy đủ toàn bộ token A11y và lịch sử bước cũ.
-
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Phải trả chuỗi `str` không rỗng và `<= 60.000` ký tự (nếu trả sai kiểu / rỗng / quá dài / ném lỗi,
-        `harness/runtime/harness_hooks.py` sẽ tự cảnh báo và rơi an toàn về `default_prompt`).
-      - Không xóa mất các khối bằng chứng quan trọng (`<delegation>`, `<verified_facts>`, danh sách `refs` hiện tại)
-        khiến mô hình mất thông tin hoặc bịa `ref`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Cắt tỉa dòng A11y lặp nhiễu, rút gọn lịch sử hành động cũ chỉ giữ delta gần nhất, hoặc giữ nguyên
-      `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
-      thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
+    Kiểm nhanh: python -m pytest -q tests/public -k CompressContext
     """
-    # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
-    # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
-    _ = (snapshot, route, ctx)
-    return default_prompt
+    p = default_prompt
+    i = p.rfind(_REFS)
+    j = p.find(_REFS_END, i) if i >= 0 else -1
+    h = p.find(_HISTORY)
+    k = p.find(_HISTORY_END, h) if h >= 0 else -1
+    if not (0 <= h < k < i < j):
+        return default_prompt
+    try:
+        refs = json.loads(p[i + len(_REFS):j])
+    except ValueError:
+        return default_prompt
+    history = p[h + len(_HISTORY):k].split("\n")[-KEEP_HISTORY_LINES:]
+    return (
+        p[:h + len(_HISTORY)]
+        + "\n".join(history)
+        + p[k:i + len(_REFS)]
+        + json.dumps(refs, ensure_ascii=False, separators=(",", ":"))
+        + p[j:]
+    )
