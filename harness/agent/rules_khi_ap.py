@@ -19,6 +19,9 @@ _ROOM = "Căn phòng"  # vùng đồ vật nền phòng (runner.py)
 _CLOSE = "Cất lại:"  # tiền tố nút đóng cận cảnh (runner.py)
 _NOTES = ("Các cận cảnh đã mở xem trong phòng hiện tại:\n", "\n\nCác trường đã điền trên biểu mẫu hiện tại:")  # runner.py
 _NOTE_CAP = 520  # runner `_record_visible_notes` cắt chữ mỗi cận cảnh ở 520 ký tự
+# ponytail: chữ đầy đủ của cận cảnh lúc nó còn mở (bộ nhớ tiến trình); chỉ thay ghi chú bị cắt khi ghi chú đúng là
+# phần đầu của nó. Tiến trình khác / không khớp thì dùng ghi chú cắt như cũ.
+_FULL: dict[str, str] = {}
 # ponytail: nhận phòng bằng tên 3 đồ vật của đề công khai (runner ROOM_SIGNS dùng cùng tên); đổi tên thì trả None.
 _DOSSIER = re.compile(r"hồ sơ")
 _BOARD = re.compile(r"quy chế|quy định|nội quy")
@@ -77,7 +80,9 @@ def _notes(prompt: str) -> dict[str, str]:
     out = {}
     for k, h in enumerate(heads):
         body = block[h.end():heads[k + 1].start() - 1] if k + 1 < len(heads) else block[h.end():]
-        out[h.group(1)] = body.rsplit("\n", 1)[0] if len(body) >= _NOTE_CAP else body
+        full = _FULL.get(h.group(1), "")
+        cut = len(body) >= _NOTE_CAP
+        out[h.group(1)] = full if cut and full.startswith(body) else body.rsplit("\n", 1)[0] if cut else body
     return out
 
 
@@ -180,11 +185,13 @@ def _decide(snap: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any] |
         return None
     dossier, board, station = (f[0] for f in found)
     memory = ctx.get("memory") or {}
+    close = [r for r in refs if (r.get("name") or "").startswith(_CLOSE)]
+    if len(close) == 1:
+        _FULL[close[0]["name"][len(_CLOSE):].strip()] = str(snap.get("text") or "").strip()
     notes = _notes(str(ctx.get("compressed_prompt") or ""))
     texts = [*notes.values(), str(snap.get("text") or "")]
     years = {int(y) for t in texts for y in _YEAR_LINE.findall(t)}
     year = years.pop() if len(years) == 1 else None
-    close = [r for r in refs if (r.get("name") or "").startswith(_CLOSE)]
     combos = [r for r in refs if r.get("role") == "combobox" and r.get("region") != _ROOM]
     if close:
         if len(close) != 1:
