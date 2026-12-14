@@ -25,9 +25,10 @@ Phòng kệ ảnh và hộp khoá 3 bánh số.
 2. Mở tờ dặn đọc mô tả vật phẩm cần lấy. Đọc gợi ý trên hộp khoá để biết mã ghép từ đâu (vd. chữ số trên thẻ trong ngăn + hai chữ số trong mã tem của đúng vật phẩm).
 3. Ngăn thẻ còn đóng thì bấm nút kéo ngăn ra rồi đọc chữ số.
 4. Khi `visual_triage_shelf_available=true`: trả `visual_triage_shelf` với `query` = nguyên văn yêu cầu trên tờ dặn. Không bao giờ chọn ô kệ khi chưa có `vision_shelf_result`.
-5. Có `vision_shelf_result: SLOT_k`: bấm nút chọn vật phẩm vị trí k, đọc mã tem trên cận cảnh. Mã này chỉ là giả thuyết cho tới khi mở khoá thành công.
-6. Chỉ khi CẢ 3 chữ số đều đã đọc được trên bằng chứng (ghi chú cận cảnh, bộ nhớ) mới mở hộp khoá và trả `set_lock_wheels` với `code` đó; runner tự xoay bánh và bấm chốt. Thiếu chữ số nào thì đi đọc nguồn của nó: không điền 0, không đoán, không thử dần. Không bao giờ bấm nút bánh số hay nút chốt bằng tay.
+5. Có `vision_shelf_result: SLOT_k` mà ghi chú cận cảnh chưa có mã tem của vị trí k: bấm nút chọn vật phẩm vị trí k đúng 1 lần, đọc mã tem. Đã có mã tem thì không bấm gì trên giá nữa. Mã này chỉ là giả thuyết cho tới khi mở khoá thành công.
+6. Chỉ khi CẢ 3 chữ số đều đã đọc được trên bằng chứng (ghi chú cận cảnh, bộ nhớ) mới trả `set_lock_wheels` với `code` đó (hộp khoá đang mở); runner tự xoay bánh và bấm chốt. Thiếu chữ số nào thì đi đọc nguồn của nó: không điền 0, không đoán, không thử dần. Không bao giờ bấm nút bánh số hay nút chốt bằng tay.
 7. Mã sai: đọc lại bằng chứng trước khi thử mã khác (2 lần sai đầu không bị trừ, lần thứ 3 bị trừ điểm). Nếu `brass_lock_wheels_current` đã đúng mã định thử, trả lại `set_lock_wheels` cùng mã để runner bấm chốt.
+- Đang mở cận cảnh mà đích tiếp theo nằm ở `Căn phòng`: runner chỉ đóng cận cảnh (lịch sử chỉ ghi «Cất lại: …», không ghi đích); bước sau phải chọn lại đúng đích đó.
 
 ## [CONTEXT: khi_ap]
 Phòng quy chế bảo quản và trạm điều khiển có 2 ô chọn.

@@ -41,19 +41,21 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     """Chọn model chat, khối `context_id` và cờ thị giác `use_visual_decision` chỉ từ snapshot và bộ đếm lỗi.
 
     - `use_visual_decision=True` khi trang có >= 3 ảnh (`role="img"`): kệ ảnh mà kênh chữ không mô tả được.
-    - Bậc model: rẻ nhất + reasoning "none" cho bước điều hướng; `gemini-3.5-flash-lite` + "low" khi có biểu mẫu,
-      bánh số hoặc alert; `gemini-3.8-flash` + "medium" khi lỗi thực thi liên tiếp >= 2 hoặc có yêu cầu nâng cấp.
+    - Bậc model: rẻ nhất + reasoning "none" cho bước điều hướng; `gemini-3.5-flash-lite` + "low" khi kệ ảnh đã sáng,
+      có biểu mẫu, bánh số hoặc alert; `gemini-3.8-flash` + "medium" khi lỗi thực thi liên tiếp >= 2 hoặc có yêu cầu nâng cấp.
     - Không đọc `screen_index` / `step_index`; không bao giờ gán model decision-only vào `model`.
 
     Kiểm nhanh: python -m pytest -q tests/public -k Router
     """
     refs = snapshot.get("refs") or []
+    lit_shelf = sum(r.get("role") == "img" for r in refs) >= 3
     if int(ctx.get("consecutive_failures") or 0) >= 2 or ctx.get("weak_requested_upgrade"):
         model, effort, why = STRONG_MODEL, "medium", "lỗi thực thi lặp / xin nâng cấp"
-    elif snapshot.get("alerts") or any(
+    elif lit_shelf or snapshot.get("alerts") or any(
         r.get("role") in _FORM_ROLES or _WHEEL.match(r.get("name") or "") for r in refs
     ):
-        model, effort, why = MID_MODEL, "low", "điền biểu mẫu / giải khoá / đọc cảnh báo"
+        # Kệ đã sáng = bước giải đố: model rẻ ở "none" không giữ được kế hoạch (bấm lại ô kệ ~20 lần ở lượt live).
+        model, effort, why = MID_MODEL, "low", "kệ ảnh đã sáng / điền biểu mẫu / giải khoá / đọc cảnh báo"
     else:
         # "none" = mức thấp nhất catalog nhận; bản "low" cũ tốn ~80% token ra cho reasoning ở bước điều hướng.
         model, effort, why = cheapest_chat_model(), "none", "điều hướng"
@@ -63,7 +65,7 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         "max_output_tokens": None,
         "temperature": None,
         "send_image": False,
-        "use_visual_decision": sum(r.get("role") == "img" for r in refs) >= 3,
+        "use_visual_decision": lit_shelf,
         "context_id": _context_id(refs),
         "subgoal": "",
         "reason": why,

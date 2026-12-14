@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
@@ -13,6 +14,9 @@ _HISTORY = "Lịch sử hành động gần nhất trong phòng:\n"
 _HISTORY_END = "\n</room_context>"
 _REFS = "\ninteractive_refs:\n"
 _REFS_END = "\n</current_snapshot>"
+# Gợi ý runner in mãi sau khi đã chọn ô kệ (runner.py `route_view["vision_shelf_result"]`). " · vị trí k" là chuỗi cố định
+# của simulation/render_stage.py trên cận cảnh ấn bản, không phải chữ của đề.
+_HINT = re.compile(r'"vision_shelf_result": "SLOT_(\d+) [^"]*"')
 # ponytail: 6 dòng lịch sử phòng + 6 mục tried_actions_log cuối; agent cần nhớ xa hơn thì đọc verified_facts / ghi chú cận cảnh.
 KEEP_LAST = 6
 
@@ -32,8 +36,9 @@ def compress_context(
     - `<progress_log>`: bỏ thụt lề JSON, `tried_actions_log` chỉ giữ 6 mục cuối (khối lớn nhất, tăng theo bước).
     - Lịch sử hành động trong phòng: giữ 6 dòng cuối.
     - `interactive_refs`: minify JSON, không bỏ phần tử nào.
+    - Ghi chú cận cảnh đã có mã tem của vị trí k: viết lại gợi ý `vision_shelf_result` thành "đã chọn xong".
 
-    Giữ nguyên `<delegation>`, `<verified_facts>`, `<unverified_hypotheses>`, `<route_and_tools>`,
+    Giữ nguyên `<delegation>`, `<verified_facts>`, `<unverified_hypotheses>`, `<route_and_tools>` (trừ gợi ý trên),
     ghi chú cận cảnh, `alerts`, `visible_text`. Không nhận ra cấu trúc prompt -> trả nguyên `default_prompt`.
 
     Kiểm nhanh: python -m pytest -q tests/public -k CompressContext
@@ -55,10 +60,17 @@ def compress_context(
     if isinstance(log, dict) and isinstance(log.get("tried_actions_log"), list):
         log["tried_actions_log"] = log["tried_actions_log"][-KEEP_LAST:]
     history = p[h + len(_HISTORY):k].split("\n")[-KEEP_LAST:]
+    mid = p[b:h + len(_HISTORY)]  # khối verified/unverified, route_and_tools, ghi chú cận cảnh
+    m = _HINT.search(mid)
+    if m and re.search(rf"· vị trí {m.group(1)}(?!\d)", mid[m.end():]):
+        mid = mid[:m.start()] + (
+            f'"vision_shelf_result": "SLOT_{m.group(1)} (ĐÃ CHỌN XONG vị trí {m.group(1)}, mã tem đã có trong ghi chú '
+            'cận cảnh; KHÔNG bấm gì trên giá trưng bày nữa)"'
+        ) + mid[m.end():]
     return (
         p[:a + len(_LOG)]
         + _compact(log)
-        + p[b:h + len(_HISTORY)]
+        + mid
         + "\n".join(history)
         + p[k:i + len(_REFS)]
         + _compact(refs)
