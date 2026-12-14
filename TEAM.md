@@ -31,6 +31,8 @@ Mỗi người chọn một role còn trống và báo trong nhóm, ví dụ “
 
 ### C — An toàn và thực thi
 
+**Đã có người nhận.**
+
 - Phụ trách `harness/agent/security_gate.py` và `harness/agent/browser_tools.py`.
 - Kiểm tra điều kiện trước khi thao tác, xử lý ref cũ và nút trùng tên, bàn giao OTP cho người dùng và đối soát kết quả để tránh giao dịch trùng trong mô phỏng.
 - Chạy `python -m pytest -q tests/public -k "SecurityGate or BrowserTools"`.
