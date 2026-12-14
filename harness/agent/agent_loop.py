@@ -11,6 +11,7 @@ from harness.runtime.types import Snapshot, StepContext
 _WHEEL = re.compile(r"^Bánh số [123]: (?:tăng|giảm)$")
 _LAST_WHEEL_OK = re.compile(r"^✓ ĐÃ CHẠY: click_ref «Bánh số [123]: tăng»")
 _LATCH = re.compile(r"Mở chốt")
+_SHELF = re.compile(r"Giá trưng bày", re.I)  # region kệ ảnh, runner.py cũng hardcode (auto-close cận cảnh)
 _REQUEST = re.compile(r"(?:lấy giúp|nhờ bạn|rút giúp|tìm giúp)[^\n]*:\s*\n*(.+)", re.I)
 _NOTES = ("Các cận cảnh đã mở xem trong phòng hiện tại:\n", "\n\nCác trường đã điền trên biểu mẫu hiện tại:")
 _HISTORY = ("Lịch sử hành động gần nhất trong phòng:\n", "\n</room_context>")
@@ -36,6 +37,15 @@ def _block(prompt: str, tag: str) -> dict[str, Any]:
     except ValueError:
         return {}
     return val if isinstance(val, dict) else {}
+
+
+def _shelf_pick(prompt: str, tools: Mapping[str, Any]) -> tuple[str, bool]:
+    """(k của `vision_shelf_result: SLOT_k`, đã chọn xong chưa). Xong = ghi chú cận cảnh ấn bản có " · vị trí k"
+    (chuỗi cố định của simulation/render_stage.py), tức mã tem của ô k đã nằm trong `<room_context>`."""
+    m = re.match(r"SLOT_(\d+)", str(tools.get("vision_shelf_result") or ""))
+    if not m:
+        return "", False
+    return m.group(1), bool(re.search(rf"· vị trí {m.group(1)}(?!\d)", _between(prompt, *_NOTES)))
 
 
 def _fast_path(refs: list, prompt: str) -> dict[str, Any] | None:
@@ -68,21 +78,18 @@ def _fast_path(refs: list, prompt: str) -> dict[str, Any] | None:
                 act["query"] = m.group(1).strip()
             return act
 
-    slot = re.match(r"SLOT_(\d+)", str(tools.get("vision_shelf_result") or ""))
-    if slot and not wheels:
-        btns = [
-            r for r in refs
-            if r.get("role") == "button" and re.search(rf"vị trí {slot.group(1)}$", r.get("name") or "")
-        ]
-        # Đã chọn rồi: nút nằm trong lịch sử phòng, hoặc ghi chú cận cảnh ấn bản có " · vị trí k" (chuỗi cố định
-        # của render_stage). ponytail: cận cảnh ấn bản chỉ lưu cuốn xem sau cùng; model xem cuốn khác rồi lịch sử
-        # trôi quá 6 dòng thì bấm lại vị trí k một lần nữa (chỉ tốn 1 bước, không sai).
-        seen = re.search(rf"· vị trí {slot.group(1)}(?!\d)", _between(prompt, *_NOTES))
-        if len(btns) == 1 and not seen and f"«{btns[0]['name']}»" not in _between(prompt, *_HISTORY):
-            b = btns[0]
+    k, picked = _shelf_pick(prompt, tools)
+    if k and not wheels and not picked:
+        btns = [r for r in refs if r.get("role") == "button" and re.search(rf"vị trí {k}$", r.get("name") or "")]
+        # Đã bấm = dòng «tên nút» trong lịch sử ngay sau cú bấm, hoặc ghi chú mã tem của ô k.
+        if len(btns) == 1 and f"«{btns[0]['name']}»" not in _between(prompt, *_HISTORY):
+            # Cận cảnh đang mở thì runner chỉ chạy «Cất lại: …» và bỏ cú bấm ô kệ (runner.py auto-close), nên tự đóng
+            # trước: cú bấm ô kệ chỉ phát ra 1 lần và chạy thật.
+            close = next((r for r in refs if (r.get("name") or "").startswith("Cất lại:")), None)
+            b = close or btns[0]
             return {
-                "type": "click_ref", "ref": b["ref"], "name": b["name"], "role": "button",
-                "region": b.get("region", ""), "reason": f"Multimodal Decision chọn {slot.group(0)}",
+                "type": "click_ref", "ref": b["ref"], "name": b["name"], "role": "button", "region": b.get("region", ""),
+                "reason": f"đóng cận cảnh trước khi chọn SLOT_{k}" if close else f"Multimodal Decision chọn SLOT_{k}",
             }
     return None
 
@@ -104,7 +111,7 @@ def _resolve(act: Mapping[str, Any], refs: list) -> tuple[dict[str, Any] | None,
     return item, ""
 
 
-def _problem(act: Any, refs: list, tools: Mapping[str, Any]) -> str:
+def _problem(act: Any, refs: list, tools: Mapping[str, Any], picked: bool) -> str:
     """Lỗi của hành động model trả về ("" = hợp lệ)."""
     if not isinstance(act, Mapping):
         return "không phải JSON object"
@@ -126,6 +133,9 @@ def _problem(act: Any, refs: list, tools: Mapping[str, Any]) -> str:
     item, err = _resolve(act, refs)
     if item is None:
         return err
+    if picked and _SHELF.search(item.get("region") or ""):
+        return ("đã chọn xong ấn bản, mã tem đã có trong ghi chú cận cảnh: không bấm gì trên giá trưng bày nữa. "
+                "Chưa có chữ số của ngăn thẻ thì mở ngăn thẻ đọc; đã đủ 3 chữ số thì mở hộp khoá rồi trả set_lock_wheels")
     if _WHEEL.match(item.get("name") or ""):
         return ("không bấm bánh số bằng tay; chỉ trả set_lock_wheels khi cả 3 chữ số đã đọc được trên bằng chứng, "
                 "thiếu chữ số nào thì đi đọc nguồn của nó")
@@ -158,6 +168,7 @@ def run_agent_step(
         return fast
 
     tools = _block(prompt, "route_and_tools")
+    picked = _shelf_pick(prompt, tools)[1]
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text, err = prompt, ""
     for _ in range(2):
@@ -171,7 +182,7 @@ def run_agent_step(
             send_image=bool(route.get("send_image") and not route.get("use_visual_decision")),
         )
         act = resp.get("parsed") if isinstance(resp, Mapping) else None
-        err = _problem(act, refs, tools)
+        err = _problem(act, refs, tools, picked)
         if not err:
             return dict(act)  # type: ignore[arg-type]
         user_text = f"{prompt}\n\nHành động vừa trả bị từ chối: {err}.\nHãy trả lại đúng 1 JSON hành động hợp lệ."
