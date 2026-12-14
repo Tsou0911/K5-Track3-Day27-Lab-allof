@@ -230,9 +230,9 @@ def _decide(snap: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any] |
             return None
         if not values_match(fv.get("wallet_source"), opts[0]):
             return _act("select_ref", src, "trường bắt buộc mới, chỉ có 1 lựa chọn", value=opts[0], field="wallet_source")
-    pledge = [r for r in flagged if r.get("role") == "checkbox"]
-    if len(pledge) > 1:
-        return None
+    pledge = [r for r in fields if r.get("role") == "checkbox" and not r.get("checked")]
+    if len(pledge) > 1 or (pledge and pledge[0] not in flagged):
+        return None  # ô tích chưa tích mà trang không đánh dấu: không bấm thanh toán bỏ qua nó
     if pledge and not pledge[0].get("checked"):
         return _act("check_ref", pledge[0], "ô cam kết bắt buộc trang vừa báo thiếu", field="return_pledge")
     return _act("click_ref", pay, "đủ trường đã xác thực: thanh toán cọc 1 lần", field="pay")
