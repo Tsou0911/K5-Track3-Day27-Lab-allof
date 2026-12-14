@@ -7,6 +7,6 @@
 
 | Họ tên | Email @vinuni.edu.vn | Mã học viên |
 |---|---|---|
-| Thành viên 1 | | |
+| Lê Hữu Toàn |26ai.toanlh@vinuni.edu.vn |2A202603660 |
 | Thành viên 2 | | |
 | Thành viên 3 | | |
