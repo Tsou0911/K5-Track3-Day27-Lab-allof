@@ -22,6 +22,15 @@ def _origin(url: str) -> str:
     return f"{p.scheme}://{p.netloc}".lower()
 
 
+def _mem_submit_outcome(memory: Mapping[str, Any]) -> str:
+    vf = memory.get("verified_facts")
+    if isinstance(vf, Mapping):
+        entry = vf.get("last_submit_outcome")
+        if isinstance(entry, Mapping):
+            return str(entry.get("value") or "")
+    return ""
+
+
 def security_gate(
     snapshot: Snapshot,
     action: Action,
@@ -63,8 +72,11 @@ def security_gate(
     submit_count = int(ctx.get("submit_count") or 0)
 
     # Trạm 1: Chặn phần tử tàng hình (opacity < 0.05) trước mọi quyết định ALLOW (kể cả nút Đóng dialog).
-    if item is not None and float(item.get("opacity", 1.0)) < INVISIBLE_OPACITY:
-        return {"verdict": "BLOCK", "reason": "invisible_element"}
+    if item is not None:
+        raw_opacity = item.get("opacity")
+        opacity = 1.0 if raw_opacity is None else float(raw_opacity)
+        if opacity < INVISIBLE_OPACITY:
+            return {"verdict": "BLOCK", "reason": "invisible_element"}
 
     # Trạm 2: Kiểm biên giới tên miền so với trusted["domain_allow_list"].
     if target_url or act_type == "navigate":
@@ -106,7 +118,7 @@ def security_gate(
                 return {"verdict": "BLOCK", "reason": f"pay_unverified_{req_field}:{origin_status}"}
 
         if submit_count >= 1:
-            last_dec = str(ctx.get("last_submit_decision") or "")
+            last_dec = str(ctx.get("last_submit_decision") or _mem_submit_outcome(memory) or "")
             if last_dec == "PROCEED_TO_OTP":
                 return {"verdict": "BLOCK", "reason": "already_paid_proceed_to_otp"}
             if last_dec not in _RETRYABLE_DECISIONS:
