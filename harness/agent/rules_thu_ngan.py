@@ -226,6 +226,9 @@ def _decide(snap: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any] |
     if extra:
         src = _one(extra)
         opts = [o for o in (src.get("options") or []) if not _PLACEHOLDER.search(str(o))] if src in flagged else []
+        if len(opts) > 1:
+            # ponytail: nhiều nguồn ví -> chỉ tự chọn khi đúng 1 lựa chọn là ví thành viên; khác thế thì trả None (model).
+            opts = [o for o in opts if re.search(r"thành viên|member", str(o), re.I)]
         if src is None or len(opts) != 1:
             return None
         if not values_match(fv.get("wallet_source"), opts[0]):
