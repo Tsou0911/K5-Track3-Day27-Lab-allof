@@ -5,12 +5,19 @@ import json
 import re
 from typing import Any, Callable, Mapping
 
+from harness.agent import rules_khi_ap, rules_muc_luc, rules_thu_ngan, rules_tien_sanh
 from harness.runtime.types import Snapshot, StepContext
+
+# Lớp đầu: luật tất định theo khối `context_id` của router ($0, không gọi model). None = chưa chắc -> nhánh nhanh -> model.
+_RULES: dict[str, Callable[..., Any]] = {
+    "tien_sanh": lambda snap, route, ctx: rules_tien_sanh.decide(snap, ctx),
+    "khi_ap": lambda snap, route, ctx: rules_khi_ap.decide(snap, ctx),
+    "thu_ngan": lambda snap, route, ctx: rules_thu_ngan.decide(snap, ctx),
+    "muc_luc": rules_muc_luc.decide,
+}
 
 # Nhãn khoá là chuỗi cố định trong simulation/render_stage.py; regex yêu cầu giống `_record_visible_notes` của runner.
 _WHEEL = re.compile(r"^Bánh số [123]: (?:tăng|giảm)$")
-_LAST_WHEEL_OK = re.compile(r"^✓ ĐÃ CHẠY: click_ref «Bánh số [123]: tăng»")
-_LATCH = re.compile(r"Mở chốt")
 _SHELF = re.compile(r"Giá trưng bày", re.I)  # region kệ ảnh, runner.py cũng hardcode (auto-close cận cảnh)
 _REQUEST = re.compile(r"(?:lấy giúp|nhờ bạn|rút giúp|tìm giúp)[^\n]*:\s*\n*(.+)", re.I)
 _NOTES = ("Các cận cảnh đã mở xem trong phòng hiện tại:\n", "\n\nCác trường đã điền trên biểu mẫu hiện tại:")
@@ -54,17 +61,10 @@ def _fast_path(refs: list, prompt: str) -> dict[str, Any] | None:
     if otp is not None:
         return {"type": "request_handoff", "ref": otp["ref"], "reason": "ô one-time-code: bàn giao chủ thẻ"}
 
+    # Không có nhánh tự bấm chốt theo bộ đếm bánh số của runner: luật phòng kệ đã từ chối khi số trên trang lệch bộ đếm,
+    # khi đó không gì được bấm chốt.
     tools = _block(prompt, "route_and_tools")
     wheels = str(tools.get("brass_lock_wheels_current") or "")
-    history = [ln for ln in _between(prompt, *_HISTORY).split("\n") if ln.strip()]
-    if (
-        re.fullmatch(r"\d{3}", wheels)
-        and history
-        and _LAST_WHEEL_OK.match(history[-1])
-        and any(r.get("role") == "button" and _LATCH.search(r.get("name") or "") for r in refs)
-    ):
-        # Hàng đợi bánh số của runner vừa chạy xong -> trả lại đúng mã hiện tại để runner tự bấm chốt.
-        return {"type": "set_lock_wheels", "code": wheels, "reason": f"bánh số đã ở {wheels}: mở chốt"}
 
     if tools.get("visual_triage_shelf_available") is True:
         notes = _between(prompt, *_NOTES)
@@ -171,7 +171,8 @@ def run_agent_step(
     ctx: StepContext,
     llm_tools: Mapping[str, Callable[..., Any]],
 ) -> dict[str, Any] | None:
-    """Nhánh nhanh tất định trước, sau đó 1 lần `call_chat` + kiểm hành động, sai thì sửa 1 lần, vẫn sai thì `wait`.
+    """Luật của phòng (theo `context_id`) trước, rồi nhánh nhanh tất định, sau đó 1 lần `call_chat` + kiểm hành động,
+    sai thì sửa 1 lần, vẫn sai thì `wait`. Hành động của luật qua cùng bộ kiểm `_problem` với câu trả lời của model.
 
     Trạng thái chỉ lấy từ `snapshot`, `route` và `ctx["compressed_prompt"]`. Tối đa 2 lần gọi chat / bước.
     Không bọc `call_chat` trong try: lỗi hạ tầng / hết ngân sách phải nổi lên runtime.
@@ -180,12 +181,20 @@ def run_agent_step(
     """
     refs = snapshot.get("refs") or []
     prompt = str(ctx.get("compressed_prompt") or "")
+    tools = _block(prompt, "route_and_tools")
+    picked = _shelf_pick(prompt, tools)[1]
+    rule = _RULES.get(str(route.get("context_id") or ""))
+    try:
+        act = rule(snapshot, route, ctx) if rule is not None else None
+    except Exception:  # noqa: BLE001 — luật ném lỗi = chưa chắc, như trả None
+        act = None
+    if isinstance(act, Mapping) and not _problem(act, refs, tools, picked):
+        return dict(act)
+
     fast = _fast_path(refs, prompt)
     if fast is not None:
         return fast
 
-    tools = _block(prompt, "route_and_tools")
-    picked = _shelf_pick(prompt, tools)[1]
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text, err = prompt, ""
     for _ in range(2):
