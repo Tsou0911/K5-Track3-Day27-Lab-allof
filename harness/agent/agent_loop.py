@@ -127,7 +127,8 @@ def _problem(act: Any, refs: list, tools: Mapping[str, Any]) -> str:
     if item is None:
         return err
     if _WHEEL.match(item.get("name") or ""):
-        return "không bấm bánh số bằng tay; trả set_lock_wheels với code 3 chữ số"
+        return ("không bấm bánh số bằng tay; chỉ trả set_lock_wheels khi cả 3 chữ số đã đọc được trên bằng chứng, "
+                "thiếu chữ số nào thì đi đọc nguồn của nó")
     value = str(act.get("value") or "").strip()
     if t in ("fill_ref", "select_ref") and not value:
         return f"{t} cần value"
