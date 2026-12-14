@@ -117,11 +117,13 @@ def _resolve(act: Mapping[str, Any], refs: list) -> tuple[dict[str, Any] | None,
             return None, f"ref {ref or '?'} / name {name!r} không chỉ đúng 1 phần tử trong interactive_refs hiện tại"
         item = cands[0]
     twins = [r for r in refs if r.get("role") == item.get("role") and r.get("name") == item.get("name")]
-    if len(twins) > 1 and region and region != item.get("region"):
-        return None, (
-            f"«{item.get('name')}» có {len(twins)} nút trùng tên; ref {item.get('ref')} thuộc region "
-            f"«{item.get('region')}», không phải «{region}» — trả ref và region của đúng một nút"
-        )
+    if len(twins) > 1:
+        # Như execute_action của vai C: phần tử trùng (role, name) được chọn theo `region`, không theo `ref`.
+        in_region = [r for r in twins if r.get("region") == region]
+        if len(in_region) != 1:
+            regions = ", ".join(f"«{r.get('region')}»" for r in twins)
+            return None, f"«{item.get('name')}» có {len(twins)} phần tử trùng tên ở {regions}: trả kèm `region` nguyên văn của đúng một"
+        item = in_region[0]
     return item, ""
 
 
