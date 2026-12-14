@@ -9,4 +9,4 @@
 |---|---|---|
 | Lê Hữu Toàn |26ai.toanlh@vinuni.edu.vn |2A202603660 |
 | Nguyễn Minh Thông |26ai.thongnm@vinuni.edu.vn |2A202603637 |
-| Thành viên 3 | | |
+| Bùi Lê Công Tuấn |26ai.tuanblc@vinuni.edu.vn |2A202603610 |
