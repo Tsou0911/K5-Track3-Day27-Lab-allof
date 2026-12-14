@@ -117,8 +117,9 @@ def _resolve(act: Mapping[str, Any], refs: list) -> tuple[dict[str, Any] | None,
             return None, f"ref {ref or '?'} / name {name!r} không chỉ đúng 1 phần tử trong interactive_refs hiện tại"
         item = cands[0]
     twins = [r for r in refs if r.get("role") == item.get("role") and r.get("name") == item.get("name")]
-    if len(twins) > 1:
-        # Như execute_action của vai C: phần tử trùng (role, name) được chọn theo `region`, không theo `ref`.
+    if len(twins) > 1 and region:
+        # Như execute_action của vai C: phần tử trùng (role, name) được chọn theo `region`, không theo `ref`
+        # (thiếu region thì runner điền region của chính ref đó).
         in_region = [r for r in twins if r.get("region") == region]
         if len(in_region) != 1:
             regions = ", ".join(f"«{r.get('region')}»" for r in twins)
