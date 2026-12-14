@@ -217,6 +217,9 @@ def _decide(snapshot: Any, route: Any, ctx: Any) -> dict[str, Any] | None:  # no
     if len(wheels) != 3 or len(latches) != 1 or any(len(v) != 1 for v in wheels.values()):
         return None  # ổ khoá hiện thiếu/thừa nút: runner bấm chốt khi thiếu bánh nên không trả mã
     first_is_drawer = _order([_body(t) for t in notes.values()])
+    if first_is_drawer is None:
+        # ponytail: câu luật đổi chữ theo đề; máy trò chơi luôn ghép chữ số ngăn thẻ trước (thẻ ghi «Chữ số đầu»).
+        first_is_drawer = True
     card = _fold(" ".join(drawer_texts))
     if first_is_drawer is None or ("chu so dau" in card and not first_is_drawer) or (
             "chu so cuoi" in card and first_is_drawer):
