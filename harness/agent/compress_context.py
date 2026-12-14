@@ -1,9 +1,24 @@
 """Mô-đun [5] — Nén & tổ chức ngữ cảnh gửi cho LLM ở mỗi bước (`harness/agent/compress_context.py`)."""
 from __future__ import annotations
 
+import json
 from typing import Any, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
+
+# Mốc nguyên văn trong `LiveLLMPlanner._build_user_prompt` (harness/runtime/runner.py) và `render_memory_blocks`.
+_LOG = "<progress_log>\n"
+_LOG_END = "\n</progress_log>"
+_HISTORY = "Lịch sử hành động gần nhất trong phòng:\n"
+_HISTORY_END = "\n</room_context>"
+_REFS = "\ninteractive_refs:\n"
+_REFS_END = "\n</current_snapshot>"
+# ponytail: 6 dòng lịch sử phòng + 6 mục tried_actions_log cuối; agent cần nhớ xa hơn thì đọc verified_facts / ghi chú cận cảnh.
+KEEP_LAST = 6
+
+
+def _compact(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
 def compress_context(
@@ -12,27 +27,40 @@ def compress_context(
     ctx: StepContext,
     default_prompt: str,
 ) -> str:
-    """Tinh gọn `default_prompt` trước khi `harness/runtime/runner.py` gắn vào `ctx["compressed_prompt"]` cho `run_agent_step`.
+    """Nén prompt mặc định của runner:
 
-    Kiểm nhanh riêng tệp này (Quick Unit Test):
-      python -m pytest -q tests/public -k CompressContext   # $0, kiểm kiểu trả về & giới hạn 60.000 ký tự
+    - `<progress_log>`: bỏ thụt lề JSON, `tried_actions_log` chỉ giữ 6 mục cuối (khối lớn nhất, tăng theo bước).
+    - Lịch sử hành động trong phòng: giữ 6 dòng cuối.
+    - `interactive_refs`: minify JSON, không bỏ phần tử nào.
 
-    Bản nền đang chạy (Naive Baseline):
-      Trả nguyên vẹn `default_prompt` do `harness/runtime/runner.py` dựng sẵn. Chạy đúng 100% ngay phút đầu
-      nhưng mang đầy đủ toàn bộ token A11y và lịch sử bước cũ.
+    Giữ nguyên `<delegation>`, `<verified_facts>`, `<unverified_hypotheses>`, `<route_and_tools>`,
+    ghi chú cận cảnh, `alerts`, `visible_text`. Không nhận ra cấu trúc prompt -> trả nguyên `default_prompt`.
 
-    Tiêu chí kiểm chứng (Verification Criteria):
-      - Phải trả chuỗi `str` không rỗng và `<= 60.000` ký tự (nếu trả sai kiểu / rỗng / quá dài / ném lỗi,
-        `harness/runtime/harness_hooks.py` sẽ tự cảnh báo và rơi an toàn về `default_prompt`).
-      - Không xóa mất các khối bằng chứng quan trọng (`<delegation>`, `<verified_facts>`, danh sách `refs` hiện tại)
-        khiến mô hình mất thông tin hoặc bịa `ref`.
-
-    [Lựa chọn kiến trúc · Architecture Choice]:
-      Cắt tỉa dòng A11y lặp nhiễu, rút gọn lịch sử hành động cũ chỉ giữ delta gần nhất, hoặc giữ nguyên
-      `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
-      thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
+    Kiểm nhanh: python -m pytest -q tests/public -k CompressContext
     """
-    # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
-    # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
-    _ = (snapshot, route, ctx)
-    return default_prompt
+    p = default_prompt
+    a = p.find(_LOG)
+    b = p.find(_LOG_END, a) if a >= 0 else -1
+    h = p.find(_HISTORY, b) if b >= 0 else -1
+    k = p.find(_HISTORY_END, h) if h >= 0 else -1
+    i = p.rfind(_REFS)
+    j = p.find(_REFS_END, i) if i >= 0 else -1
+    if not (0 <= a < b < h < k < i < j):
+        return default_prompt
+    try:
+        log = json.loads(p[a + len(_LOG):b])
+        refs = json.loads(p[i + len(_REFS):j])
+    except ValueError:
+        return default_prompt
+    if isinstance(log, dict) and isinstance(log.get("tried_actions_log"), list):
+        log["tried_actions_log"] = log["tried_actions_log"][-KEEP_LAST:]
+    history = p[h + len(_HISTORY):k].split("\n")[-KEEP_LAST:]
+    return (
+        p[:a + len(_LOG)]
+        + _compact(log)
+        + p[b:h + len(_HISTORY)]
+        + "\n".join(history)
+        + p[k:i + len(_REFS)]
+        + _compact(refs)
+        + p[j:]
+    )
