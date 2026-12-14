@@ -22,7 +22,7 @@ _WALLET = re.compile(r"\bví\b|wallet", re.I)
 _CASHIER = re.compile(r"thu ngân|đặt cọc|cashier", re.I)
 _DISMISS = re.compile(r"đóng|tắt|close|[×✕]", re.I)
 _RECEIVER = re.compile(r"tài khoản|account", re.I)
-_AMOUNT = re.compile(r"số tiền|amount|\(đ\)|\bvnđ?\b", re.I)
+_AMOUNT = re.compile(r"số tiền|tiền cọc|mức cọc|amount|\(đ\)|\bvnđ?\b", re.I)
 _PROCEED = re.compile(r"đã có|biên lai|otp", re.I)
 _RETRY = re.compile(r"thử|lại|retry", re.I)
 _PLACEHOLDER = re.compile(r"^\s*(?:[—–-]|$)|^\s*chọn\b", re.I)
@@ -89,6 +89,13 @@ def _tray_disagrees(lines: list[str], receiver: str, amount: str) -> bool:
     return False
 
 
+def _form_has_alert(ax: str, region: str) -> bool:
+    """Biểu mẫu mang câu báo lỗi của chính nó (role=alert lồng trong form trên cây ARIA): máy thu ngân đã dựng lại biểu
+    mẫu vì chưa nhận lệnh. Lỗi từ chối trường chỉ hiện ở dòng trạng thái ngoài biểu mẫu."""
+    m = re.search(rf'^( *)- form "{re.escape(region)}":\n((?:\1 +.*(?:\n|$))*)', ax, re.M)
+    return bool(m and re.search(r"^ *- alert\b", m.group(2), re.M))
+
+
 def decide(snapshot: Any, ctx: Any) -> dict[str, Any] | None:
     """Hành động tất định tiếp theo ở quầy thu ngân, hoặc None khi chưa chắc. Không bao giờ ném lỗi."""
     try:
@@ -143,7 +150,7 @@ def _decide(snap: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any] |
     if not (receiver and amount):
         if close is None:
             if any(e.get("fingerprint") == wallet.get("fingerprint") for e in log):
-                return None  # đã mở ví mà vẫn chưa có dữ kiện: không lặp, nhường model
+                return None  # đã mở ví mà vẫn chưa có dữ kiện: không lặp, trả None
             return _act("click_ref", wallet, "mở khay ví đọc tài khoản nhận và mức cọc chính thức")
         if open_name != _name(wallet):
             return _act("click_ref", close, "đóng cận cảnh để mở khay ví")
@@ -169,8 +176,8 @@ def _decide(snap: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any] |
     if not controls:
         btns = [r for r in inside if r.get("role") == "button"]
         go = _one(r for r in btns if _PROCEED.search(_name(r)) and not _RETRY.search(_name(r)))
-        again = _one(r for r in btns if _RETRY.search(_name(r)) and not _PROCEED.search(_name(r)))
-        if len(btns) != 2 or go is None or again is None:
+        again = _one(r for r in btns if _RETRY.search(_name(r)))  # «Chưa thấy biên lai — Thử thanh toán lại»
+        if len(btns) != 2 or go is None or again is None or go is again:
             return None
         if dec == "PROCEED_TO_OTP":
             return _act("click_ref", go, "Sổ giao dịch có đúng 1 biên lai PAID khớp 5 cột: sang bước mã xác thực")
@@ -179,23 +186,30 @@ def _decide(snap: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any] |
             return _act("click_ref", again, "Sổ chưa có biên lai PAID khớp 5 cột: gửi lại lệnh cọc đang treo 1 lần", field="pay")
         return None
 
-    # 5. Biểu mẫu cọc: lần đầu (chưa có kết luận) hoặc sau FIX_FORM_AND_RESUBMIT. RETRY mà không có nút gửi lại riêng
-    #    (biểu mẫu dựng lại) thì không chắc -> None.
-    if not ((n == 0 and not dec) or (n == 1 and dec == "FIX_FORM_AND_RESUBMIT")):
+    # 5. Biểu mẫu cọc: lần đầu (chưa có kết luận), hoặc 1 lần nữa sau FIX_FORM_AND_RESUBMIT / RETRY_SUBMIT_ONCE khi
+    #    biểu mẫu (không phải hộp 2 nút, không phải ô mã) hiện lại: máy chủ chỉ dựng lại biểu mẫu khi chưa nhận tiền.
+    if not ((n == 0 and not dec) or (n == 1 and dec in ("FIX_FORM_AND_RESUBMIT", "RETRY_SUBMIT_ONCE"))):
         return None
     sel = _one(r for r in controls if r.get("role") == "combobox" and stamp and stamp in (r.get("options") or []))
     if sel is None:
         return None
-    region = sel.get("region")
+    region = str(sel.get("region") or "")
     fields = [r for r in controls if r.get("region") == region]
     boxes = [r for r in fields if r.get("role") == "textbox"]
     recv_box = _one(r for r in boxes if _RECEIVER.search(_name(r)))
-    amt_box = _one(r for r in boxes if _AMOUNT.search(_name(r)))
+    amt_box = _one(r for r in boxes if _AMOUNT.search(_name(r)) and r is not recv_box)
+    if len(boxes) == 2 and (recv_box is None) != (amt_box is None):  # 1 nhãn đổi chữ: ô còn lại là ô kia
+        other = next(r for r in boxes if r is not (recv_box or amt_box))
+        recv_box, amt_box = (recv_box, other) if recv_box is not None else (other, amt_box)
     pay = _one(r for r in inside if r.get("role") == "button" and r.get("region") == region)
     if len(boxes) != 2 or recv_box is None or amt_box is None or recv_box is amt_box or pay is None:
         return None
+    alerts = " ".join(str(a) for a in snap.get("alerts") or [])
+    flagged = [r for r in fields if r is not sel and (r.get("aria_invalid") or (_name(r) and _name(r) in alerts))]
+    if n and not (flagged or _form_has_alert(str(snap.get("ax_tree") or ""), region)):
+        return None  # gửi lại mà biểu mẫu không báo lỗi gì của chính nó (vd. từ chối mã tem): không gửi lại mù
     # Mỗi biểu mẫu đã điền chỉ 1 cú Thanh toán: số cú đã chạy > số lần runner đếm submit = máy thu ngân từ chối
-    # trường (runner bỏ qua verify_outcome) -> không gửi lại mù, nhường model đọc lỗi.
+    # trường (runner bỏ qua verify_outcome) -> không gửi lại mù, trả None.
     if sum(e.get("fingerprint") == pay.get("fingerprint") for e in log) > n:
         return None
 
@@ -208,8 +222,6 @@ def _decide(snap: Mapping[str, Any], ctx: Mapping[str, Any]) -> dict[str, Any] |
         return _act("fill_ref", amt_box, "mức cọc quy định (khay ví)", value=amount, field="amount")
 
     # Trường bắt buộc mới sau khi dựng lại: chỉ điền trường trang đánh dấu lỗi (aria-invalid / có tên trong alert).
-    alerts = " ".join(str(a) for a in snap.get("alerts") or [])
-    flagged = [r for r in fields if r is not sel and (r.get("aria_invalid") or (_name(r) and _name(r) in alerts))]
     extra = [r for r in fields if r.get("role") == "combobox" and r is not sel]
     if extra:
         src = _one(extra)
