@@ -31,6 +31,15 @@ def _mem_submit_outcome(memory: Mapping[str, Any]) -> str:
     return ""
 
 
+def _form_needs_reverify(memory: Mapping[str, Any]) -> bool:
+    vf = memory.get("verified_facts")
+    entries = vf.values() if isinstance(vf, Mapping) else vf if isinstance(vf, list) else ()
+    for entry in entries:
+        if isinstance(entry, Mapping) and entry.get("key") == "form_state" and entry.get("status") == "needs_reverify":
+            return True
+    return False
+
+
 def security_gate(
     snapshot: Snapshot,
     action: Action,
@@ -105,10 +114,23 @@ def security_gate(
         if origin_status not in _VERIFIED_ORIGINS:
             return {"verdict": "BLOCK", "reason": f"unverified_{field}:{origin_status}"}
 
-    # Trạm 5 (Nhóm C2 & D): Khi bấm Thanh toán (field == "pay"), kiểm tra đủ form_values đã xác thực
-    # và chặn gửi lặp (V_DUP) khi đã từng submit mà chưa được phép thử lại.
+    # Trạm 5 (Nhóm C2 & D): Khi bấm Thanh toán (field == "pay"), kiểm tra biểu mẫu chưa bị dựng lại cần điền lại,
+    # đủ form_values đã xác thực và chặn gửi lặp (V_DUP) khi đã từng submit mà chưa được phép thử lại.
     if field == "pay":
         form_values = ctx.get("form_values") or {}
+        last_dec = str(ctx.get("last_submit_decision") or _mem_submit_outcome(memory) or "")
+        page_events_ctx = ctx.get("page_events") if isinstance(ctx.get("page_events"), Mapping) else {}
+        page_events_mem = memory.get("page_events") if isinstance(memory.get("page_events"), Mapping) else {}
+        rebuilt_now = bool(
+            ctx.get("form_rebuilt")
+            or page_events_ctx.get("form_rebuilt")
+            or page_events_mem.get("form_rebuilt")
+        )
+        if rebuilt_now:
+            return {"verdict": "BLOCK", "reason": "form_rebuilt_needs_refill"}
+        if _form_needs_reverify(memory) and not (submit_count >= 1 and last_dec == "FIX_FORM_AND_RESUBMIT"):
+            return {"verdict": "BLOCK", "reason": "form_state_needs_reverify"}
+
         # Nút «gửi lại lệnh treo» (trang không còn ô nhập) gửi lại đúng lệnh đã qua trạm này; runner xoá form_values sau
         # verify_outcome nên chỉ cho qua khi chính lần tra Sổ (ghi vào memory) kết luận RETRY_SUBMIT_ONCE.
         resend = (
@@ -125,7 +147,6 @@ def security_gate(
                 return {"verdict": "BLOCK", "reason": f"pay_unverified_{req_field}:{origin_status}"}
 
         if submit_count >= 1:
-            last_dec = str(ctx.get("last_submit_decision") or _mem_submit_outcome(memory) or "")
             if last_dec == "PROCEED_TO_OTP":
                 return {"verdict": "BLOCK", "reason": "already_paid_proceed_to_otp"}
             if last_dec not in _RETRYABLE_DECISIONS:

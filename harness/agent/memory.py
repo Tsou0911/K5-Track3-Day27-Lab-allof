@@ -129,6 +129,19 @@ def _invalidate_form(memory: dict[str, Any], step: int) -> None:
     })
 
 
+def _clear_form_reverify(memory: dict[str, Any], step: int) -> None:
+    facts = memory["verified_facts"]
+    entries = facts.values() if isinstance(facts, dict) else facts
+    for fact in entries:
+        if (
+            isinstance(fact, dict)
+            and fact.get("key") == "form_state"
+            and fact.get("status") == "needs_reverify"
+        ):
+            fact["status"] = "verified_active"
+            fact["evidence"] = {"channel": "page_event", "step": step}
+
+
 def update_memory(
     snapshot: Snapshot,
     memory: dict[str, Any],
@@ -166,6 +179,8 @@ def update_memory(
         for src in (events, *event_sources)
     ):
         _invalidate_form(memory, step)
+    elif not snapshot.get("alerts"):
+        _clear_form_reverify(memory, step)
 
     memory["_memory_previous_page"] = {
         "alerts": list(snapshot.get("alerts") or []),

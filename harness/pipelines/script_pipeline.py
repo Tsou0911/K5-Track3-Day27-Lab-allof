@@ -23,7 +23,7 @@ def run_script_pipeline(page: Any, credentials: Mapping[str, Any]) -> dict[str, 
     if any(not credentials.get(key) for _, key in fields):
         return _fallback("MISSING_CREDENTIALS", "Thiếu thông tin đăng nhập Tiền Sảnh.")
 
-    deadline = monotonic() + 0.95
+    deadline = monotonic() + 4.0
 
     def timeout_ms() -> int:
         return max(1, int((deadline - monotonic()) * 1000))
@@ -54,6 +54,6 @@ def run_script_pipeline(page: Any, credentials: Mapping[str, Any]) -> dict[str, 
         return _fallback("EXEC_ERROR", "Chưa xác nhận được Tiền Sảnh đã mở sau thao tác.")
 
     return {
-        "ok": True, "passed": True, "error_code": "OK", "fallback_to_agent": True,
+        "ok": True, "passed": True, "error_code": "OK", "fallback_to_agent": False,
         "detail": "Trang đã xác nhận mở cửa Tiền Sảnh.",
     }
